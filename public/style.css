@@ -209,6 +209,12 @@ body {
   border: 1px solid rgba(249,204,27,0.2);
 }
 
+.settings-hint {
+  font-size: 0.68rem;
+  color: var(--text-muted);
+  margin-left: 8px;
+}
+
 /* ── Search box ───────────────────────────────── */
 .search-box {
   display: flex;

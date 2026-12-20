@@ -91,6 +91,12 @@ NAVIDROME_BRIDGE_FOLDER_ID=
 # Get these from https://developer.spotify.com/dashboard. Never expose them to the browser.
 SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
+
+# ── App access password (protects /api when exposed publicly) ─────────
+# Set a strong password before exposing Solora via cloudflared tunnel or the public internet.
+# Send it as Authorization: Bearer <SOLORA_PASSWORD> on API requests.
+SOLORA_PASSWORD=
+
 ```
 
 ---
@@ -166,7 +172,7 @@ Server-side setup:
 | `/api/zip-download/:token` | GET | Serves assembled ZIP after SSE job completes |
 | `/api/send-to-navidrome` | POST | SSE — downloads tagged MP3s directly to music directory |
 | `/api/navidrome-test` | POST | Tests Navidrome credentials and connectivity |
-| `/api/search` | GET | Spotify track search (Client Credentials, server-side credentials) |
+| `/api/search` | GET | Spotify track search (Client Credentials; creds from `SPOTIFY_CLIENT_ID`/`SPOTIFY_CLIENT_SECRET` or the Settings panel) |
 | `/bridge/status` | GET | Bridge status (requires `BRIDGE_TOKEN`) |
 | `/bridge/tracks` | GET | Read-only track list proxied from Navidrome (requires `BRIDGE_TOKEN`) |
 | `/bridge/stream/:id` | GET | Read-only audio stream proxied from Navidrome (requires `BRIDGE_TOKEN`) |

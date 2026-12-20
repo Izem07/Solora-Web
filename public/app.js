@@ -38,6 +38,11 @@ const bridgeEnabledToggle= document.getElementById('bridgeEnabledToggle');
 const bridgeUrlInput     = document.getElementById('bridgeUrlInput');
 const bridgeTokenInput   = document.getElementById('bridgeTokenInput');
 const bridgeStatus       = document.getElementById('bridgeStatus');
+const appPasswordInput   = document.getElementById('appPasswordInput');
+const appPasswordHint    = document.getElementById('appPasswordHint');
+const spotifyClientIdInput = document.getElementById('spotifyClientIdInput');
+const spotifyClientSecretInput = document.getElementById('spotifyClientSecretInput');
+const spotifyStatus      = document.getElementById('spotifyStatus');
 
 // ─────────────────────────────────────────────────
 // Settings panel toggle
@@ -304,6 +309,32 @@ if (bridgeTokenInput) {
   });
 }
 
+if (appPasswordInput) {
+  appPasswordInput.value = localStorage.getItem('solora_app_password') || '';
+  appPasswordInput.addEventListener('change', () => {
+    const v = appPasswordInput.value;
+    v ? localStorage.setItem('solora_app_password', v) : localStorage.removeItem('solora_app_password');
+  });
+}
+
+if (spotifyClientIdInput) {
+  spotifyClientIdInput.value = localStorage.getItem('solora_spotify_client_id') || '';
+  spotifyClientIdInput.addEventListener('change', () => {
+    const v = spotifyClientIdInput.value.trim();
+    v ? localStorage.setItem('solora_spotify_client_id', v) : localStorage.removeItem('solora_spotify_client_id');
+  });
+}
+
+if (spotifyClientSecretInput) {
+  spotifyClientSecretInput.value = localStorage.getItem('solora_spotify_client_secret') || '';
+  spotifyClientSecretInput.addEventListener('change', () => {
+    const v = spotifyClientSecretInput.value;
+    v ? localStorage.setItem('solora_spotify_client_secret', v) : localStorage.removeItem('solora_spotify_client_secret');
+  });
+}
+
+showRemoteAccessWarning();
+
 // ─────────────────────────────────────────────────
 // Navidrome Test & Status Feedback
 // ─────────────────────────────────────────────────
@@ -334,7 +365,7 @@ async function testNavidromeConnection(silent = false) {
   try {
     const res = await fetch(`${base}/api/navidrome-test`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ user, pass, navidromeUrl })
     });
     const data = await res.json();
@@ -377,7 +408,33 @@ function getBaseUrl() {
   return '';
 }
 
-// ─────────────────────────────────────────────────
+// ─────────────────────────────────────────────
+// Auth helper — sends SOLORA_PASSWORD as Bearer on API calls
+// ─────────────────────────────────────────────
+function authHeaders() {
+  const pw = localStorage.getItem('solora_app_password') || '';
+  const headers = pw ? { Authorization: `Bearer ${pw}` } : {};
+  const clientId = localStorage.getItem('solora_spotify_client_id') || '';
+  const clientSecret = localStorage.getItem('solora_spotify_client_secret') || '';
+  if (clientId) headers['X-Spotify-Client-Id'] = clientId;
+  if (clientSecret) headers['X-Spotify-Client-Secret'] = clientSecret;
+  return headers;
+}
+
+function isRemoteHost() {
+  const host = window.location.hostname;
+  return host !== 'localhost' && host !== '127.0.0.1' && !host.endsWith('.local');
+}
+
+function showRemoteAccessWarning() {
+  if (isRemoteHost() && !localStorage.getItem('solora_app_password')) {
+    const msg = '⚠️ You are accessing Solora remotely but no app access password is set. Set SOLORA_PASSWORD on the server (or in Settings) and add it below, or anyone can use your API.';
+    showToast(msg, 0);
+    logActivity('[Security] Remote access without password — set SOLORA_PASSWORD.');
+  }
+}
+
+// ─────────────────────────────────────────────
 // SSE stream reader helper
 // callback(msg) is called for each parsed JSON event
 // returns a cancel function
@@ -459,7 +516,7 @@ inspectBtn.addEventListener('click', async () => {
   `;
 
   try {
-    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`);
+    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) {
@@ -533,7 +590,7 @@ async function addIndividualTrack() {
   trackList.scrollTop = trackList.scrollHeight;
 
   try {
-    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`);
+    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) throw new Error(data.error || 'Failed to fetch track');
@@ -591,7 +648,7 @@ async function runSpotifySearch() {
   spotifySearchBtn.disabled = true;
   try {
     logActivity(`[Spotify Search] ${q}`);
-    const res = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`);
+    const res = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
@@ -999,12 +1056,12 @@ downloadSelectedZipBtn.addEventListener('click', () => {
     selected.forEach(t => hideTrackProgress(t.id));
   };
 
-  cancelStream = readSSEStream(
-    fetch(`${base}/api/zip-start`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ tracks: selected })
-    }),
+    cancelStream = readSSEStream(
+      fetch(`${base}/api/zip-start`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ tracks: selected })
+      }),
     (msg) => {
       if (done) return;
       if (msg.type === 'log') {
@@ -1110,18 +1167,18 @@ sendToNavidromeBtn.addEventListener('click', () => {
   const navPass    = navidromePassInput?.value || '';
   const navUrl     = (navidromeUrlInput?.value.trim() || localStorage.getItem('solora_navidrome_url') || '').replace(/\/+$/, '');
 
-  cancelStream = readSSEStream(
-    fetch(`${base}/api/send-to-navidrome`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ 
-        tracks: selected, 
-        destinationDir: targetDir,
-        navidromeUser: navUser,
-        navidromePass: navPass,
-        navidromeUrl: navUrl
-      })
-    }),
+    cancelStream = readSSEStream(
+      fetch(`${base}/api/send-to-navidrome`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders() },
+        body: JSON.stringify({ 
+          tracks: selected, 
+          destinationDir: targetDir,
+          navidromeUser: navUser,
+          navidromePass: navPass,
+          navidromeUrl: navUrl
+        })
+      }),
     (msg) => {
       if (done) return;
       if (msg.type === 'log') {
@@ -1225,7 +1282,7 @@ function triggerSingleNavidrome(track, card, base) {
   const cancelStream = readSSEStream(
     fetch(`${base}/api/send-to-navidrome`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ 
         tracks: [track], 
         destinationDir: targetDir,
@@ -1327,7 +1384,7 @@ async function triggerOnDemandDownload(track, card, base) {
   };
 
   try {
-    const response = await fetch(downloadUrl, { signal: abortController.signal });
+    const response = await fetch(downloadUrl, { headers: authHeaders(), signal: abortController.signal });
 
     // Notify if the server fell back to spotdl
     if (response.headers.get('X-Solora-Fallback') === 'spotdl') {

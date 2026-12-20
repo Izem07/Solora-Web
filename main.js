@@ -45,6 +45,38 @@ const BRIDGE_MAX_CONCURRENT = Math.max(1, parseInt(process.env.BRIDGE_MAX_CONCUR
 const NAVIDROME_BRIDGE_USER = process.env.NAVIDROME_BRIDGE_USER || NAVIDROME_USER || '';
 const NAVIDROME_BRIDGE_PASS = process.env.NAVIDROME_BRIDGE_PASS || NAVIDROME_PASSWORD || '';
 
+// ─────────────────────────────────────────────
+// App-level password (SOLORA_PASSWORD)
+// Protects /api routes when the instance is exposed publicly (e.g. cloudflared tunnel).
+// Send as Authorization: Bearer <password> or Basic auth (user ignored, pass = password).
+// ─────────────────────────────────────────────
+const SOLORA_PASSWORD = process.env.SOLORA_PASSWORD || '';
+
+function tokenMatches(provided, expected) {
+  if (!provided || !expected) return false;
+  if (provided.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
+}
+
+function requireAuth(req, res, next) {
+  if (!SOLORA_PASSWORD) return next();
+  const header = req.headers.authorization || '';
+  let token = '';
+  if (header.startsWith('Bearer ')) {
+    token = header.slice(7).trim();
+  } else if (header.startsWith('Basic ')) {
+    try {
+      const creds = Buffer.from(header.slice(6), 'base64').toString();
+      const parts = creds.split(':');
+      token = parts.length > 1 ? parts[1] : '';
+    } catch (_) { token = ''; }
+  } else {
+    token = req.query.token || '';
+  }
+  if (tokenMatches(token, SOLORA_PASSWORD)) return next();
+  return res.status(401).json({ error: 'Authentication required. Send Authorization: Bearer <SOLORA_PASSWORD>.' });
+}
+
 const bridgeRateMap = new Map(); // ip => { count, resetAt }
 let bridgeActiveStreams = 0;
 
@@ -75,7 +107,9 @@ function requireBridgeToken(req, res, next) {
   if (!bridgeRateLimit(ip)) return res.status(429).json({ error: 'Too many bridge requests. Slow down.' });
   if (!BRIDGE_TOKEN) return res.status(500).json({ error: 'Bridge token is not configured on the server.' });
   const provided = bridgeTokenFromReq(req);
-  if (!provided || provided.length !== BRIDGE_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(BRIDGE_TOKEN))) {
+  const bridgeOk = tokenMatches(provided, BRIDGE_TOKEN);
+  const appOk = tokenMatches(provided, SOLORA_PASSWORD);
+  if (!bridgeOk && !appOk) {
     return res.status(401).json({ error: 'Invalid or missing bridge token (use Authorization: Bearer <token> or ?token=).' });
   }
   next();
@@ -215,6 +249,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
 }));
 app.use(express.json());
 app.use(cors());
+app.use('/api', requireAuth);
 
 // Test Navidrome credentials & server connectivity
 app.post('/api/navidrome-test', async (req, res) => {
@@ -1238,15 +1273,19 @@ const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || '';
 
 let spotifyAccessToken = '';
 let spotifyTokenExpiresAt = 0;
+let spotifyCachedCreds = '';
 
-async function getSpotifyAccessToken() {
+async function getSpotifyAccessToken(clientId, clientSecret) {
   const now = Date.now();
-  if (spotifyAccessToken && now < spotifyTokenExpiresAt - 60_000) return spotifyAccessToken;
-  if (!SPOTIFY_CLIENT_ID || !SPOTIFY_CLIENT_SECRET) {
-    throw new Error('Spotify Client ID/Secret not configured on the server.');
+  const id = clientId || SPOTIFY_CLIENT_ID || '';
+  const secret = clientSecret || SPOTIFY_CLIENT_SECRET || '';
+  const credsKey = `${id}:${secret}`;
+  if (spotifyAccessToken && now < spotifyTokenExpiresAt - 60_000 && spotifyCachedCreds === credsKey) return spotifyAccessToken;
+  if (!id || !secret) {
+    throw new Error('Spotify Client ID/Secret not configured on the server. Add them in Settings (or set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET).');
   }
 
-  const auth = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString('base64');
+  const auth = Buffer.from(`${id}:${secret}`).toString('base64');
   const response = await fetch('https://accounts.spotify.com/api/token', {
     method: 'POST',
     headers: {
@@ -1265,6 +1304,7 @@ async function getSpotifyAccessToken() {
   const data = await response.json();
   spotifyAccessToken = data.access_token || '';
   spotifyTokenExpiresAt = now + (data.expires_in || 3600) * 1000;
+  spotifyCachedCreds = credsKey;
   return spotifyAccessToken;
 }
 
@@ -1296,7 +1336,9 @@ app.get('/api/search', async (req, res) => {
   if (limit > 50) limit = 50;
 
   try {
-    const token = await getSpotifyAccessToken();
+    const clientId = req.headers['x-spotify-client-id'] || '';
+    const clientSecret = req.headers['x-spotify-client-secret'] || '';
+    const token = await getSpotifyAccessToken(clientId, clientSecret);
     const response = await fetch(
       `https://api.spotify.com/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(query)}`,
       { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) }

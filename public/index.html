@@ -49,6 +49,21 @@
             <button type="button" id="testNavidromeBtn" class="btn-test-nav">Test</button>
           </div>
           <div id="navidromeStatus" class="navidrome-status hidden"></div>
+
+          <!-- ── Stream Bridge ── -->
+          <div class="settings-row">
+            <label class="checkbox-label">
+              <input type="checkbox" id="bridgeEnabledToggle" />
+              <span>Enable Stream Bridge playback</span>
+            </label>
+          </div>
+          <div class="settings-row">
+            <input type="text" id="bridgeUrlInput"
+              placeholder="Public HTTPS bridge URL (e.g. https://stream.example.com)" />
+            <input type="password" id="bridgeTokenInput"
+              placeholder="Bridge token (BRIDGE_TOKEN)" />
+          </div>
+          <div id="bridgeStatus" class="navidrome-status hidden"></div>
         </div>
       </div>
 
@@ -58,6 +73,15 @@
           placeholder="Paste Spotify track, album, or playlist URL…"
           autocomplete="off" />
         <button id="inspectBtn">Inspect</button>
+      </section>
+
+      <!-- ── Spotify track search ── -->
+      <section class="search-box spotify-search-box">
+        <input type="text" id="spotifySearchInput"
+          placeholder="Search Spotify for a song, artist, or album…"
+          autocomplete="off" />
+        <button id="spotifySearchBtn">Search</button>
+        <span id="spotifySearchStatus" class="search-status"></span>
       </section>
 
       <!-- ── Add individual track (shown after inspect) ── -->

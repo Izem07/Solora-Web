@@ -11,5 +11,18 @@ services:
       PORT: 3000
       NAVIDROME_DIR: /music
       NAVIDROME_URL: "http://100.68.222.8:4533"
+
+      # Stream Bridge (read-only public audio proxy) — set real values before exposing publicly
+      BRIDGE_ENABLED: "true"
+      BRIDGE_TOKEN: ""
+      BRIDGE_MAX_CONCURRENT: "4"
+      # Dedicated read-only Navidrome account for the bridge (falls back to NAVIDROME_USER/PASSWORD)
+      NAVIDROME_BRIDGE_USER: ""
+      NAVIDROME_BRIDGE_PASS: ""
+      NAVIDROME_BRIDGE_FOLDER_ID: ""
+
+      # Spotify Web API (Client Credentials — server-side only)
+      SPOTIFY_CLIENT_ID: ""
+      SPOTIFY_CLIENT_SECRET: ""
     volumes:
       - /DATA/Media/Music:/music

@@ -31,6 +31,13 @@ const addTrackInput      = document.getElementById('addTrackInput');
 const addTrackBtn        = document.getElementById('addTrackBtn');
 const settingsToggle     = document.getElementById('settingsToggle');
 const settingsBody       = document.getElementById('settingsBody');
+const spotifySearchInput = document.getElementById('spotifySearchInput');
+const spotifySearchBtn   = document.getElementById('spotifySearchBtn');
+const spotifySearchStatus= document.getElementById('spotifySearchStatus');
+const bridgeEnabledToggle= document.getElementById('bridgeEnabledToggle');
+const bridgeUrlInput     = document.getElementById('bridgeUrlInput');
+const bridgeTokenInput   = document.getElementById('bridgeTokenInput');
+const bridgeStatus       = document.getElementById('bridgeStatus');
 
 // ─────────────────────────────────────────────────
 // Settings panel toggle
@@ -67,6 +74,85 @@ function formatDuration(ms) {
   const s = Math.floor(ms / 1000);
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
+
+// ─────────────────────────────────────────────
+// Stream Bridge config + read-only playback
+// ─────────────────────────────────────────────
+function getBridgeConfig() {
+  const enabled = bridgeEnabledToggle ? bridgeEnabledToggle.checked : localStorage.getItem('solora_bridge_enabled') === 'true';
+  const url = (bridgeUrlInput ? bridgeUrlInput.value : localStorage.getItem('solora_bridge_url') || '').trim().replace(/\/+$/, '');
+  const token = bridgeTokenInput ? bridgeTokenInput.value : localStorage.getItem('solora_bridge_token') || '';
+  return { enabled, url, token };
+}
+
+let bridgeAudio = new Audio();
+let bridgePlayingTrackId = null;
+
+function updateBridgePlayButtons(trackId, isPlaying) {
+  document.querySelectorAll(`.btn-play-action[data-id="${trackId}"]`).forEach(btn => {
+    if (isPlaying) {
+      btn.classList.add('playing');
+      btn.textContent = '⏸';
+      btn.title = 'Pause stream';
+    } else {
+      btn.classList.remove('playing');
+      btn.textContent = '▶';
+      btn.title = 'Stream via Bridge';
+    }
+  });
+}
+
+function stopBridgePlayback() {
+  try { bridgeAudio.pause(); bridgeAudio.src = ''; } catch (_) {}
+  if (bridgePlayingTrackId) {
+    updateBridgePlayButtons(bridgePlayingTrackId, false);
+    bridgePlayingTrackId = null;
+  }
+}
+
+function toggleBridgePlayback(card, track) {
+  const { enabled, url, token } = getBridgeConfig();
+  if (!enabled) {
+    showToast('⚠️ Enable Stream Bridge in Settings to play via bridge.');
+    return;
+  }
+  if (!url || !token) {
+    showToast('⚠️ Set the public bridge URL and token in Settings first.');
+    bridgeUrlInput?.focus();
+    return;
+  }
+
+  const trackId = track.id;
+  const btn = card.querySelector('.btn-play-action');
+
+  // Resume/pause the current track
+  if (bridgePlayingTrackId === trackId) {
+    if (bridgeAudio.paused) {
+      bridgeAudio.play().then(() => updateBridgePlayButtons(trackId, true)).catch(() => {});
+    } else {
+      bridgeAudio.pause();
+      updateBridgePlayButtons(trackId, false);
+    }
+    return;
+  }
+
+  // Switch to a new track
+  const streamUrl = `${url}/bridge/stream/${encodeURIComponent(trackId)}?token=${encodeURIComponent(token)}`;
+  logActivity(`[Bridge] Streaming: ${track.title} — ${track.artist || ''}`);
+  bridgeAudio.src = streamUrl;
+  bridgePlayingTrackId = trackId;
+  updateBridgePlayButtons(trackId, true);
+
+  bridgeAudio.play().catch(err => {
+    bridgePlayingTrackId = null;
+    updateBridgePlayButtons(trackId, false);
+    showToast(`❌ Bridge playback failed: ${err.message}`);
+    logActivity(`[Bridge Error] ${err.message}`);
+  });
+}
+
+bridgeAudio.addEventListener('ended', () => stopBridgePlayback());
+bridgeAudio.addEventListener('error', () => stopBridgePlayback());
 
 function logActivity(msg) {
   if (!terminalLogs) return;
@@ -192,6 +278,29 @@ if (navidromePassInput) {
   navidromePassInput.addEventListener('change', () => {
     const v = navidromePassInput.value;
     v ? localStorage.setItem('solora_navidrome_pass', v) : localStorage.removeItem('solora_navidrome_pass');
+  });
+}
+
+if (bridgeEnabledToggle) {
+  bridgeEnabledToggle.checked = localStorage.getItem('solora_bridge_enabled') === 'true';
+  bridgeEnabledToggle.addEventListener('change', () => {
+    localStorage.setItem('solora_bridge_enabled', bridgeEnabledToggle.checked ? 'true' : 'false');
+  });
+}
+
+if (bridgeUrlInput) {
+  bridgeUrlInput.value = localStorage.getItem('solora_bridge_url') || '';
+  bridgeUrlInput.addEventListener('change', () => {
+    const v = bridgeUrlInput.value.trim().replace(/\/+$/, '');
+    v ? localStorage.setItem('solora_bridge_url', v) : localStorage.removeItem('solora_bridge_url');
+  });
+}
+
+if (bridgeTokenInput) {
+  bridgeTokenInput.value = localStorage.getItem('solora_bridge_token') || '';
+  bridgeTokenInput.addEventListener('change', () => {
+    const v = bridgeTokenInput.value;
+    v ? localStorage.setItem('solora_bridge_token', v) : localStorage.removeItem('solora_bridge_token');
   });
 }
 
@@ -459,6 +568,153 @@ if (addTrackBtn)  addTrackBtn.addEventListener('click', addIndividualTrack);
 if (addTrackInput) addTrackInput.addEventListener('keydown', e => { if (e.key === 'Enter') addIndividualTrack(); });
 
 // ─────────────────────────────────────────────────
+// Spotify track search (debounced 300ms)
+// ─────────────────────────────────────────────────
+let spotifySearchDebounce = null;
+
+async function runSpotifySearch() {
+  const q = (spotifySearchInput?.value || '').trim();
+  if (!q) {
+    trackList.innerHTML = `<div class="placeholder">Search Spotify for a song, artist, or album…</div>`;
+    collectionHeader.classList.add('hidden');
+    selectionToolbar.classList.add('hidden');
+    spotifySearchStatus?.classList.add('hidden');
+    return;
+  }
+
+  const base = getBaseUrl();
+  if (base === null) {
+    trackList.innerHTML = `<div class="placeholder" style="color:#ef4444">⚠️ You are on GitHub Pages! Please enter your running Solora backend address in Settings.</div>`;
+    return;
+  }
+
+  spotifySearchBtn.disabled = true;
+  try {
+    logActivity(`[Spotify Search] ${q}`);
+    const res = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`);
+    const data = await res.json();
+
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    renderSearchResults(data, base);
+  } catch (err) {
+    trackList.innerHTML = `<div class="placeholder" style="color:#ef4444">❌ ${err.message}</div>`;
+    collectionHeader.classList.add('hidden');
+    selectionToolbar.classList.add('hidden');
+    spotifySearchStatus?.classList.add('hidden');
+  } finally {
+    spotifySearchBtn.disabled = false;
+  }
+}
+
+if (spotifySearchInput) {
+  spotifySearchInput.addEventListener('input', () => {
+    clearTimeout(spotifySearchDebounce);
+    spotifySearchDebounce = setTimeout(runSpotifySearch, 300);
+  });
+  spotifySearchInput.addEventListener('keydown', e => {
+    if (e.key === 'Enter') {
+      clearTimeout(spotifySearchDebounce);
+      runSpotifySearch();
+    }
+  });
+}
+if (spotifySearchBtn) spotifySearchBtn.addEventListener('click', runSpotifySearch);
+
+// ─────────────────────────────────────────────────
+// Render Spotify search results as track cards
+// Quick actions: + Add, Download MP3, 🚀 Sync to Navidrome, ▶ Bridge play
+// ─────────────────────────────────────────────────
+function renderSearchResults(data, base) {
+  const isJunkText = s => !s || /^[\s._\-–—•·*#~]+$/.test(s.trim());
+  const bridgeCfg = getBridgeConfig();
+
+  collectionHeader.classList.add('hidden');
+  selectionToolbar.classList.add('hidden');
+
+  const tracks = data.tracks || [];
+  if (!tracks.length) {
+    trackList.innerHTML = `<div class="placeholder">No Spotify tracks matched "${escapeHtml(data.query || '')}".</div>`;
+    return;
+  }
+
+  trackList.innerHTML = '';
+
+  tracks.forEach(track => {
+    const isAdded = currentTracks.some(t => t.id === track.id);
+    const cleanAlbum = isJunkText(track.album) ? '' : track.album.trim();
+    const cleanArtist = isJunkText(track.artist) ? '' : track.artist.trim();
+
+    const metaParts = [];
+    if (cleanAlbum) metaParts.push(cleanAlbum);
+    if (track.year) metaParts.push(track.year);
+    const metaLine = metaParts.join(' · ');
+
+    const card = document.createElement('div');
+    card.className = 'track-card';
+    card.id = `card-${track.id}`;
+
+    card.innerHTML = `
+      <div class="track-main">
+        ${track.coverArt ? `<img src="${escapeHtml(track.coverArt)}" class="track-thumb" alt="Art">` : '<div class="track-thumb-placeholder"></div>'}
+        <div class="track-details">
+          <div class="track-title" title="${escapeHtml(track.title)}">${escapeHtml(track.title)}</div>
+          ${cleanArtist ? `<div class="track-artist" title="${escapeHtml(cleanArtist)}">${escapeHtml(cleanArtist)}</div>` : ''}
+          ${metaLine ? `<div class="track-meta">${escapeHtml(metaLine)}</div>` : ''}
+        </div>
+      </div>
+      <div class="track-actions">
+        <div class="track-right">
+          <span class="track-duration">${formatDuration(track.durationMs)}</span>
+          <div class="track-btn-row">
+            <button class="btn-track-add${isAdded ? ' added' : ''}" data-id="${escapeHtml(track.id)}" title="${isAdded ? 'Already in the current list' : 'Add this track to the current list'}">
+              ${isAdded ? '✓ Added' : '+ Add'}
+            </button>
+            <button class="btn-play-action${bridgeCfg.enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
+            <button class="btn-download-action">Download MP3</button>
+            <button class="btn-send-nav" title="Sync to Navidrome">🚀</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const addBtn = card.querySelector('.btn-track-add');
+    addBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      if (currentTracks.some(t => t.id === track.id)) {
+        showToast('⚠️ Already in the list.');
+        return;
+      }
+      currentTracks.push(track);
+      addBtn.classList.add('added');
+      addBtn.textContent = '✓ Added';
+      addBtn.title = 'Already in the current list';
+      selectionToolbar.classList.remove('hidden');
+      updateSelectionUI();
+      logActivity(`[Search] Added: ${track.title} — ${track.artist}`);
+      showToast(`✓ Added: ${track.title}`);
+    });
+
+    const playBtn = card.querySelector('.btn-play-action');
+    playBtn.addEventListener('click', e => {
+      e.stopPropagation();
+      toggleBridgePlayback(card, track);
+    });
+
+    card.querySelector('.btn-download-action').addEventListener('click', e => {
+      e.stopPropagation();
+      triggerOnDemandDownload(track, card, base);
+    });
+
+    card.querySelector('.btn-send-nav').addEventListener('click', e => {
+      e.stopPropagation();
+      triggerSingleNavidrome(track, card, base);
+    });
+
+    trackList.appendChild(card);
+  });
+}
+
+// ─────────────────────────────────────────────────
 // Append a single track card to the live list
 // ─────────────────────────────────────────────────
 function appendTrackCard(track, base) {
@@ -525,11 +781,16 @@ function appendTrackCard(track, base) {
     if (navidromeSentIds.includes(track.id)) {
       if (!confirm(`"${track.title}" was already sent to Navidrome. Send again?`)) return;
     }
-    triggerSingleNavidrome(track, card, base);
-  });
+      triggerSingleNavidrome(track, card, base);
+    });
 
-  // Flash the new card so the user sees it was added
-  card.classList.add('track-added');
+    card.querySelector('.btn-play-action').addEventListener('click', e => {
+      e.stopPropagation();
+      toggleBridgePlayback(card, track);
+    });
+
+    // Flash the new card so the user sees it was added
+    card.classList.add('track-added');
   setTimeout(() => card.classList.remove('track-added'), 800);
 
   trackList.appendChild(card);
@@ -602,6 +863,7 @@ function renderMetadata(data, base) {
             <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
               ${isSentToNav ? '✓' : '🚀'}
             </button>
+            <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
             <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
               ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
             </button>
@@ -629,6 +891,11 @@ function renderMetadata(data, base) {
         if (!confirm(`"${track.title}" was already sent to Navidrome. Send again?`)) return;
       }
       triggerSingleNavidrome(track, card, base);
+    });
+
+    card.querySelector('.btn-play-action').addEventListener('click', e => {
+      e.stopPropagation();
+      toggleBridgePlayback(card, track);
     });
 
     trackList.appendChild(card);

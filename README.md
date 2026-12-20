@@ -14,7 +14,9 @@
 - **Navidrome Direct Sync** — download tagged MP3s straight to your music library folder; triggers an automatic library scan via the Subsonic API
 - **6× Parallel Downloads** — concurrent yt-dlp workers for both ZIP and Navidrome jobs
 - **Add Individual Tracks** — append any Spotify track URL to the current list on the fly
+- **Spotify Track Search** — search Spotify directly in the UI (Client Credentials flow, credentials stay server-side), then + Add / Download MP3 / Sync to Navidrome from results
 - **Visual Status** — green glow = downloaded to browser, blue glow = synced to Navidrome
+- **Stream Bridge** — secure, read-only audio streaming bridge: proxy Navidrome audio over HTTPS via `GET /bridge/stream/:id` and `GET /bridge/tracks`, protected by `BRIDGE_TOKEN`, rate-limited, GET-only, exposing no Navidrome admin/write routes
 
 ---
 
@@ -69,6 +71,26 @@ NAVIDROME_PASSWORD=
 # Token-based auth (optional alternative to password)
 NAVIDROME_TOKEN=
 NAVIDROME_SALT=
+
+# ── Stream Bridge (read-only public audio proxy) ─────────────────────
+# Mounts GET /bridge/tracks and GET /bridge/stream/:id on this Solora instance.
+# Proxies Navidrome's /rest/stream via a dedicated non-admin account — no admin
+# or write routes are exposed. Protect with a strong BRIDGE_TOKEN.
+BRIDGE_ENABLED=true
+BRIDGE_TOKEN=change-me-to-a-secure-random-token
+BRIDGE_MAX_CONCURRENT=4
+# Optional separate public port (reverse-proxied). Empty = mounted under this app.
+BRIDGE_PORT=
+
+# Dedicated read-only Navidrome account used by the bridge
+NAVIDROME_BRIDGE_USER=
+NAVIDROME_BRIDGE_PASS=
+NAVIDROME_BRIDGE_FOLDER_ID=
+
+# ── Spotify Web API (Client Credentials — server-side only) ──────────
+# Get these from https://developer.spotify.com/dashboard. Never expose them to the browser.
+SPOTIFY_CLIENT_ID=
+SPOTIFY_CLIENT_SECRET=
 ```
 
 ---
@@ -93,6 +115,17 @@ Paste any public Spotify URL (track, album, or playlist) and click **Inspect**.
 - Playlists up to 900 tracks are fully loaded
 - Use **+ Add** to append individual track URLs to the current list
 
+### 2b. Search Spotify (no URL needed)
+
+Type a song, artist, or album in the **Search Spotify** bar (300ms debounce, Enter supported). Each result renders as a track card with quick actions:
+
+- **+ Add** — adds the track to the current list (kept for batch ZIP / Navidrome sync)
+- **Download MP3** — direct browser download via `/api/download-track`
+- **🚀 Sync** — sends straight to Navidrome via `/api/send-to-navidrome`
+- **▶ Stream via Bridge** — plays via the read-only bridge URL (if enabled in Settings)
+
+All of this uses `GET /api/search` with Spotify's Client Credentials flow; `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` stay strictly server-side. If they aren't configured, the UI shows: *"Spotify Client ID/Secret not configured on the server."*
+
 ### 3. Download or Sync
 
 - **Single track → browser**: click **Download MP3** on the card
@@ -101,6 +134,25 @@ Paste any public Spotify URL (track, album, or playlist) and click **Inspect**.
 - **Batch → Navidrome**: select tracks, click **🚀 Send to Navidrome** in the bottom bar
 
 Batch jobs run 6 tracks in parallel. Progress streams live via SSE.
+
+### 4. Stream Bridge (public read-only audio)
+
+In **Settings → Stream Bridge**:
+
+| Field | What to enter |
+|---|---|
+| Enable Stream Bridge playback | Toggles the ▶ buttons on track cards |
+| Public HTTPS bridge URL | e.g. `https://stream.yourdomain.com` (no trailing slash) |
+| Bridge token | Your `BRIDGE_TOKEN` — required on every bridge request |
+
+When enabled, clicking **▶** on any track plays audio through `GET /bridge/stream/:id?token=...`, which proxies Navidrome's Subsonic `/rest/stream`. All download and sync actions remain locked to your private Solora/Navidrome backend.
+
+Server-side setup:
+
+1. Create a **dedicated non-admin Navidrome account** for the bridge and set `NAVIDROME_BRIDGE_USER` / `NAVIDROME_BRIDGE_PASS` (falls back to the main Navidrome credentials).
+2. Set `NAVIDROME_BRIDGE_FOLDER_ID` to the Navidrome music folder ID exposed via `GET /bridge/tracks`.
+3. Set a strong `BRIDGE_TOKEN`. Requests are rate-limited (60/min per IP), max 4 concurrent streams (`BRIDGE_MAX_CONCURRENT`), and any non-GET method on `/bridge/*` is rejected with 405.
+4. Expose the bridge publicly over HTTPS (reverse proxy or `BRIDGE_PORT` on a separate host). Never expose your main Navidrome instance directly.
 
 ---
 
@@ -114,6 +166,10 @@ Batch jobs run 6 tracks in parallel. Progress streams live via SSE.
 | `/api/zip-download/:token` | GET | Serves assembled ZIP after SSE job completes |
 | `/api/send-to-navidrome` | POST | SSE — downloads tagged MP3s directly to music directory |
 | `/api/navidrome-test` | POST | Tests Navidrome credentials and connectivity |
+| `/api/search` | GET | Spotify track search (Client Credentials, server-side credentials) |
+| `/bridge/status` | GET | Bridge status (requires `BRIDGE_TOKEN`) |
+| `/bridge/tracks` | GET | Read-only track list proxied from Navidrome (requires `BRIDGE_TOKEN`) |
+| `/bridge/stream/:id` | GET | Read-only audio stream proxied from Navidrome (requires `BRIDGE_TOKEN`) |
 
 ---
 

@@ -5,6 +5,8 @@ import { spawn } from 'child_process';
 import path from 'path';
 import fs from 'fs';
 import os from 'os';
+import crypto from 'crypto';
+import { Readable } from 'stream';
 import { createRequire } from 'module';
 import { fileURLToPath } from 'url';
 
@@ -28,6 +30,175 @@ const NAVIDROME_USER = process.env.NAVIDROME_USER || '';
 const NAVIDROME_PASSWORD = process.env.NAVIDROME_PASSWORD || '';
 const NAVIDROME_TOKEN = process.env.NAVIDROME_TOKEN || '';
 const NAVIDROME_SALT = process.env.NAVIDROME_SALT || '';
+
+// ─────────────────────────────────────────────
+// Config: Read-only audio stream bridge
+// Proxies Navidrome's Subsonic /rest/stream using a dedicated
+// non-admin account (NAVIDROME_BRIDGE_USER/PASS, falls back to the
+// main NAVIDROME_USER/PASSWORD). Never exposes admin/write routes.
+// ─────────────────────────────────────────────
+const BRIDGE_ENABLED = process.env.BRIDGE_ENABLED === 'true';
+const BRIDGE_TOKEN = process.env.BRIDGE_TOKEN || '';
+const BRIDGE_PORT = process.env.BRIDGE_PORT || '';
+const BRIDGE_MAX_CONCURRENT = Math.max(1, parseInt(process.env.BRIDGE_MAX_CONCURRENT || '4', 10));
+
+const NAVIDROME_BRIDGE_USER = process.env.NAVIDROME_BRIDGE_USER || NAVIDROME_USER || '';
+const NAVIDROME_BRIDGE_PASS = process.env.NAVIDROME_BRIDGE_PASS || NAVIDROME_PASSWORD || '';
+
+const bridgeRateMap = new Map(); // ip => { count, resetAt }
+let bridgeActiveStreams = 0;
+
+const BRIDGE_WINDOW_MS = 60 * 1000;
+const BRIDGE_WINDOW_LIMIT = 60;
+
+function bridgeRateLimit(ip) {
+  const now = Date.now();
+  const entry = bridgeRateMap.get(ip);
+  if (!entry || now >= entry.resetAt) {
+    bridgeRateMap.set(ip, { count: 1, resetAt: now + BRIDGE_WINDOW_MS });
+    return true;
+  }
+  if (entry.count >= BRIDGE_WINDOW_LIMIT) return false;
+  entry.count++;
+  return true;
+}
+
+function bridgeTokenFromReq(req) {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) return header.slice(7).trim();
+  return req.query.token || '';
+}
+
+function requireBridgeToken(req, res, next) {
+  if (!BRIDGE_ENABLED) return res.status(404).json({ error: 'Stream bridge is disabled on this server.' });
+  const ip = req.ip || req.socket?.remoteAddress || '';
+  if (!bridgeRateLimit(ip)) return res.status(429).json({ error: 'Too many bridge requests. Slow down.' });
+  if (!BRIDGE_TOKEN) return res.status(500).json({ error: 'Bridge token is not configured on the server.' });
+  const provided = bridgeTokenFromReq(req);
+  if (!provided || provided.length !== BRIDGE_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(BRIDGE_TOKEN))) {
+    return res.status(401).json({ error: 'Invalid or missing bridge token (use Authorization: Bearer <token> or ?token=).' });
+  }
+  next();
+}
+
+// Reject every non-GET request on bridge routes.
+app.all('/bridge/*', (req, res, next) => {
+  if (req.method !== 'GET') {
+    return res.status(405).json({ error: 'Method not allowed. Bridge endpoints are read-only (GET).' });
+  }
+  next();
+});
+
+// Bridge status / info (read-only)
+app.get('/bridge/status', requireBridgeToken, (_req, res) => {
+  res.json({
+    enabled: true,
+    maxConcurrent: BRIDGE_MAX_CONCURRENT,
+    activeStreams: bridgeActiveStreams,
+  });
+});
+
+// GET /bridge/tracks — proxies Navidrome /rest/getMusicFolder (read-only)
+app.get('/bridge/tracks', requireBridgeToken, async (req, res) => {
+  const baseUrl = NAVIDROME_URL;
+  if (!baseUrl) return res.status(400).json({ error: 'Navidrome URL is not configured on the server.' });
+
+  const folderId = (req.query.folder || process.env.NAVIDROME_BRIDGE_FOLDER_ID || '').trim();
+  if (!folderId) {
+    return res.status(400).json({ error: 'Set NAVIDROME_BRIDGE_FOLDER_ID (or pass ?folder=) to expose a Navidrome music folder.' });
+  }
+
+  const auth = [];
+  if (NAVIDROME_BRIDGE_USER) auth.push(`u=${encodeURIComponent(NAVIDROME_BRIDGE_USER)}`);
+  if (NAVIDROME_BRIDGE_PASS) auth.push(`p=${encodeURIComponent(NAVIDROME_BRIDGE_PASS)}`);
+
+  try {
+    const url = `${baseUrl}/rest/getMusicFolder?v=1.16.1&c=Solora&f=json&${auth.join('&')}&id=${encodeURIComponent(folderId)}`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!response.ok) return res.status(response.status).json({ error: `Navidrome returned ${response.status}` });
+    const data = await response.json().catch(() => null);
+
+    if (!data || data['subsonic-response']?.status !== 'ok') {
+      const err = data?.['subsonic-response']?.error?.message || 'Failed to list bridge tracks';
+      return res.status(400).json({ error: err });
+    }
+
+    const folder = data['subsonic-response'].musicFolder || {};
+    const children = folder.child || [];
+    const list = Array.isArray(children) ? children : [children];
+
+    const tracks = list
+      .filter(t => t && t.id)
+      .map(t => ({
+        id: t.id,
+        title: t.title || 'Unknown Title',
+        artist: t.artist || '',
+        album: t.album || '',
+        durationMs: parseInt(t.duration || '0', 10) || 0,
+        coverArt: t.coverArt || '',
+        contentType: t.contentType || 'audio/mpeg',
+      }));
+
+    return res.json({ folder: folder.name || folderId, count: tracks.length, tracks });
+  } catch (err) {
+    console.error('[Bridge] tracks error:', err);
+    return res.status(500).json({ error: err.message || 'Internal server error.' });
+  }
+});
+
+// GET /bridge/stream/:id — proxies Navidrome /rest/stream (read-only audio)
+app.get('/bridge/stream/:id', requireBridgeToken, async (req, res) => {
+  const baseUrl = NAVIDROME_URL;
+  if (!baseUrl) return res.status(400).json({ error: 'Navidrome URL is not configured on the server.' });
+
+  if (bridgeActiveStreams >= BRIDGE_MAX_CONCURRENT) {
+    return res.status(429).json({ error: 'Bridge is busy. Too many concurrent streams.' });
+  }
+
+  const auth = [];
+  if (NAVIDROME_BRIDGE_USER) auth.push(`u=${encodeURIComponent(NAVIDROME_BRIDGE_USER)}`);
+  if (NAVIDROME_BRIDGE_PASS) auth.push(`p=${encodeURIComponent(NAVIDROME_BRIDGE_PASS)}`);
+
+  const streamUrl = `${baseUrl}/rest/stream?id=${encodeURIComponent(req.params.id)}&v=1.16.1&c=Solora&${auth.join('&')}`;
+  const fwdHeaders = {};
+  if (req.headers.range) fwdHeaders.Range = req.headers.range;
+
+  bridgeActiveStreams++;
+  let settled = false;
+  const release = () => { if (!settled) { settled = true; bridgeActiveStreams--; } };
+
+  try {
+    const response = await fetch(streamUrl, { headers: fwdHeaders, signal: AbortSignal.timeout(30000) });
+    if (!response.ok) {
+      release();
+      const text = await response.text().catch(() => '');
+      return res.status(response.status).send(text || `Navidrome stream error ${response.status}`);
+    }
+
+    res.status(response.status);
+    for (const key of ['content-type', 'content-range', 'content-length', 'accept-ranges']) {
+      const val = response.headers.get(key);
+      if (val) res.setHeader(key, val);
+    }
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Access-Control-Expose-Headers', 'Content-Range, Content-Length');
+
+    const nodeStream = Readable.fromWeb(response.body);
+    nodeStream.pipe(res);
+    res.on('finish', release);
+    res.on('close', () => { release(); try { nodeStream.destroy(); } catch (_) {} });
+    nodeStream.on('error', () => { release(); try { res.end(); } catch (_) {} });
+  } catch (err) {
+    release();
+    console.error('[Bridge] stream error:', err);
+    if (!res.headersSent) res.status(502).json({ error: err.message || 'Failed to proxy audio stream.' });
+  }
+});
+
+// Unknown bridge routes
+app.all('/bridge/*', (_req, res) => {
+  res.status(404).json({ error: 'Bridge route not found.' });
+});
 
 if (NAVIDROME_DIR && !fs.existsSync(NAVIDROME_DIR)) {
   try { fs.mkdirSync(NAVIDROME_DIR, { recursive: true }); } catch (e) {}
@@ -1059,7 +1230,99 @@ app.post('/api/send-to-navidrome', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
+// Spotify Web API — Client Credentials (server-side only)
+// Search tracks without exposing SPOTIFY_CLIENT_ID/SECRET to the browser.
+// ─────────────────────────────────────────────
+const SPOTIFY_CLIENT_ID = process.env.SPOTIFY_CLIENT_ID || '';
+const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || '';
+
+let spotifyAccessToken = '';
+let spotifyTokenExpiresAt = 0;
+
+async function getSpotifyAccessToken() {
+  const now = Date.now();
+  if (spotifyAccessToken && now < spotifyTokenExpiresAt - 60_000) return spotifyAccessToken;
+  if (!SPOTIFY_CLIENT_ID || !SPOTIFY_CLIENT_SECRET) {
+    throw new Error('Spotify Client ID/Secret not configured on the server.');
+  }
+
+  const auth = Buffer.from(`${SPOTIFY_CLIENT_ID}:${SPOTIFY_CLIENT_SECRET}`).toString('base64');
+  const response = await fetch('https://accounts.spotify.com/api/token', {
+    method: 'POST',
+    headers: {
+      Authorization: `Basic ${auth}`,
+      'Content-Type': 'application/x-www-form-urlencoded',
+    },
+    body: 'grant_type=client_credentials',
+    signal: AbortSignal.timeout(15000),
+  });
+
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`Spotify token request failed (${response.status}): ${text.slice(0, 200)}`);
+  }
+
+  const data = await response.json();
+  spotifyAccessToken = data.access_token || '';
+  spotifyTokenExpiresAt = now + (data.expires_in || 3600) * 1000;
+  return spotifyAccessToken;
+}
+
+function normalizeSpotifyTrack(track) {
+  const album = track.album || {};
+  const images = Array.isArray(album.images) ? album.images : [];
+  const coverArt = images.length ? upgradeSpotifyCoverUrl(images[0].url || '') : '';
+  const releaseDate = album.release_date || '';
+  const year = releaseDate ? releaseDate.substring(0, 4) : '';
+  return {
+    id: track.id,
+    title: track.name || 'Unknown Title',
+    artist: ((track.artists || []).map(a => a.name).filter(Boolean).join(', ')) || 'Unknown Artist',
+    album: album.name || '',
+    year,
+    durationMs: track.duration_ms || 0,
+    coverArt,
+    spotifyUrl: track.external_urls?.spotify || `https://open.spotify.com/track/${track.id}`,
+  };
+}
+
+// GET /api/search?q=...&limit=...
+app.get('/api/search', async (req, res) => {
+  const query = (req.query.q || '').trim();
+  if (!query) return res.status(400).json({ error: 'Please provide a search query.' });
+
+  let limit = parseInt(req.query.limit, 10) || 15;
+  if (!Number.isFinite(limit) || limit < 1) limit = 15;
+  if (limit > 50) limit = 50;
+
+  try {
+    const token = await getSpotifyAccessToken();
+    const response = await fetch(
+      `https://api.spotify.com/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(query)}`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) }
+    );
+
+    if (!response.ok) {
+      const text = await response.text().catch(() => '');
+      return res.status(response.status).json({ error: `Spotify search failed (${response.status})${text ? ': ' + text.slice(0, 200) : ''}` });
+    }
+
+    const data = await response.json();
+    const items = (data.tracks || {}).items || [];
+    return res.json({
+      query,
+      total: (data.tracks || {}).total || 0,
+      tracks: items.map(normalizeSpotifyTrack),
+    });
+  } catch (err) {
+    console.error('[Solora] Spotify search error:', err);
+    return res.status(500).json({ error: err.message || 'Spotify search failed.' });
+  }
+});
+
 app.listen(PORT, () => {
   console.log(`☀️  Solora running at http://localhost:${PORT}`);
   if (NAVIDROME_DIR) console.log(`📁 Navidrome default dir: ${NAVIDROME_DIR}`);
+  if (BRIDGE_PORT) console.log(`🌉 Bridge separate port configured: ${BRIDGE_PORT} (mount bridge routes under that server)`);
+  else if (BRIDGE_ENABLED) console.log(`🌉 Stream bridge enabled on main app (GET /bridge/* — token required)`);
 });

@@ -45,38 +45,6 @@ const BRIDGE_MAX_CONCURRENT = Math.max(1, parseInt(process.env.BRIDGE_MAX_CONCUR
 const NAVIDROME_BRIDGE_USER = process.env.NAVIDROME_BRIDGE_USER || NAVIDROME_USER || '';
 const NAVIDROME_BRIDGE_PASS = process.env.NAVIDROME_BRIDGE_PASS || NAVIDROME_PASSWORD || '';
 
-// ─────────────────────────────────────────────
-// App-level password (SOLORA_PASSWORD)
-// Protects /api routes when the instance is exposed publicly (e.g. cloudflared tunnel).
-// Send as Authorization: Bearer <password> or Basic auth (user ignored, pass = password).
-// ─────────────────────────────────────────────
-const SOLORA_PASSWORD = process.env.SOLORA_PASSWORD || '';
-
-function tokenMatches(provided, expected) {
-  if (!provided || !expected) return false;
-  if (provided.length !== expected.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected));
-}
-
-function requireAuth(req, res, next) {
-  if (!SOLORA_PASSWORD) return next();
-  const header = req.headers.authorization || '';
-  let token = '';
-  if (header.startsWith('Bearer ')) {
-    token = header.slice(7).trim();
-  } else if (header.startsWith('Basic ')) {
-    try {
-      const creds = Buffer.from(header.slice(6), 'base64').toString();
-      const parts = creds.split(':');
-      token = parts.length > 1 ? parts[1] : '';
-    } catch (_) { token = ''; }
-  } else {
-    token = req.query.token || '';
-  }
-  if (tokenMatches(token, SOLORA_PASSWORD)) return next();
-  return res.status(401).json({ error: 'Authentication required. Send Authorization: Bearer <SOLORA_PASSWORD>.' });
-}
-
 const bridgeRateMap = new Map(); // ip => { count, resetAt }
 let bridgeActiveStreams = 0;
 
@@ -107,9 +75,7 @@ function requireBridgeToken(req, res, next) {
   if (!bridgeRateLimit(ip)) return res.status(429).json({ error: 'Too many bridge requests. Slow down.' });
   if (!BRIDGE_TOKEN) return res.status(500).json({ error: 'Bridge token is not configured on the server.' });
   const provided = bridgeTokenFromReq(req);
-  const bridgeOk = tokenMatches(provided, BRIDGE_TOKEN);
-  const appOk = tokenMatches(provided, SOLORA_PASSWORD);
-  if (!bridgeOk && !appOk) {
+  if (!provided || provided.length !== BRIDGE_TOKEN.length || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(BRIDGE_TOKEN))) {
     return res.status(401).json({ error: 'Invalid or missing bridge token (use Authorization: Bearer <token> or ?token=).' });
   }
   next();
@@ -249,7 +215,6 @@ app.use(express.static(path.join(__dirname, 'public'), {
 }));
 app.use(express.json());
 app.use(cors());
-app.use('/api', requireAuth);
 
 // Test Navidrome credentials & server connectivity
 app.post('/api/navidrome-test', async (req, res) => {

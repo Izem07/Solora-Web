@@ -38,8 +38,6 @@ const bridgeEnabledToggle= document.getElementById('bridgeEnabledToggle');
 const bridgeUrlInput     = document.getElementById('bridgeUrlInput');
 const bridgeTokenInput   = document.getElementById('bridgeTokenInput');
 const bridgeStatus       = document.getElementById('bridgeStatus');
-const appPasswordInput   = document.getElementById('appPasswordInput');
-const appPasswordHint    = document.getElementById('appPasswordHint');
 const spotifyClientIdInput = document.getElementById('spotifyClientIdInput');
 const spotifyClientSecretInput = document.getElementById('spotifyClientSecretInput');
 const spotifyStatus      = document.getElementById('spotifyStatus');
@@ -309,14 +307,6 @@ if (bridgeTokenInput) {
   });
 }
 
-if (appPasswordInput) {
-  appPasswordInput.value = localStorage.getItem('solora_app_password') || '';
-  appPasswordInput.addEventListener('change', () => {
-    const v = appPasswordInput.value;
-    v ? localStorage.setItem('solora_app_password', v) : localStorage.removeItem('solora_app_password');
-  });
-}
-
 if (spotifyClientIdInput) {
   spotifyClientIdInput.value = localStorage.getItem('solora_spotify_client_id') || '';
   spotifyClientIdInput.addEventListener('change', () => {
@@ -332,8 +322,6 @@ if (spotifyClientSecretInput) {
     v ? localStorage.setItem('solora_spotify_client_secret', v) : localStorage.removeItem('solora_spotify_client_secret');
   });
 }
-
-showRemoteAccessWarning();
 
 // ─────────────────────────────────────────────────
 // Navidrome Test & Status Feedback
@@ -409,29 +397,15 @@ function getBaseUrl() {
 }
 
 // ─────────────────────────────────────────────
-// Auth helper — sends SOLORA_PASSWORD as Bearer on API calls
+// Auth helper — sends Spotify client creds from Settings (server-side fallback via .env)
 // ─────────────────────────────────────────────
 function authHeaders() {
-  const pw = localStorage.getItem('solora_app_password') || '';
-  const headers = pw ? { Authorization: `Bearer ${pw}` } : {};
+  const headers = {};
   const clientId = localStorage.getItem('solora_spotify_client_id') || '';
   const clientSecret = localStorage.getItem('solora_spotify_client_secret') || '';
   if (clientId) headers['X-Spotify-Client-Id'] = clientId;
   if (clientSecret) headers['X-Spotify-Client-Secret'] = clientSecret;
   return headers;
-}
-
-function isRemoteHost() {
-  const host = window.location.hostname;
-  return host !== 'localhost' && host !== '127.0.0.1' && !host.endsWith('.local');
-}
-
-function showRemoteAccessWarning() {
-  if (isRemoteHost() && !localStorage.getItem('solora_app_password')) {
-    const msg = '⚠️ You are accessing Solora remotely but no app access password is set. Set SOLORA_PASSWORD on the server (or in Settings) and add it below, or anyone can use your API.';
-    showToast(msg, 0);
-    logActivity('[Security] Remote access without password — set SOLORA_PASSWORD.');
-  }
 }
 
 // ─────────────────────────────────────────────

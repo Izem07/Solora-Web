@@ -92,11 +92,6 @@ NAVIDROME_BRIDGE_FOLDER_ID=
 SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 
-# ── App access password (protects /api when exposed publicly) ─────────
-# Set a strong password before exposing Solora via cloudflared tunnel or the public internet.
-# Send it as Authorization: Bearer <SOLORA_PASSWORD> on API requests.
-SOLORA_PASSWORD=
-
 ```
 
 ---

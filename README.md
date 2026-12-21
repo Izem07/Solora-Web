@@ -72,6 +72,12 @@ NAVIDROME_PASSWORD=
 NAVIDROME_TOKEN=
 NAVIDROME_SALT=
 
+# ── App password (required on every /api and /bridge request) ────────
+# Set this before exposing Solora publicly (tunnel, reverse proxy, etc.).
+# Send it as Authorization: Bearer <password> or Basic <user>:<password>.
+# Leave blank → all /api and /bridge requests fail until configured.
+SOLORA_PASSWORD=
+
 # ── Stream Bridge (read-only public audio proxy) ─────────────────────
 # Mounts GET /bridge/tracks and GET /bridge/stream/:id on this Solora instance.
 # Proxies Navidrome's /rest/stream via a dedicated non-admin account — no admin
@@ -93,6 +99,17 @@ SPOTIFY_CLIENT_ID=
 SPOTIFY_CLIENT_SECRET=
 
 ```
+
+---
+
+## 🔐 Authentication
+
+All `/api` and `/bridge` routes require `SOLORA_PASSWORD` when exposed publicly:
+
+- Set `SOLORA_PASSWORD` in `.env` (or the container env) and restart.
+- Send it with every request as `Authorization: Bearer <password>`, or Basic `<user>:<password>` (e.g. `https://solora:pass@host/...`).
+- The frontend Settings panel stores the password in session storage and attaches it to every API call automatically.
+- Missing/invalid password → `401`; not configured → `500`.
 
 ---
 

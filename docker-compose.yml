@@ -24,5 +24,9 @@ services:
       # Spotify Web API (Client Credentials — server-side only)
       SPOTIFY_CLIENT_ID: ""
       SPOTIFY_CLIENT_SECRET: ""
+
+      # ── App password (required on every /api and /bridge request) ────────
+      # Set this before exposing Solora publicly.
+      SOLORA_PASSWORD: ""
     volumes:
       - /DATA/Media/Music:/music

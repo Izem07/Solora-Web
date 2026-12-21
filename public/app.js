@@ -40,7 +40,8 @@ const bridgeTokenInput   = document.getElementById('bridgeTokenInput');
 const bridgeStatus       = document.getElementById('bridgeStatus');
 const spotifyClientIdInput = document.getElementById('spotifyClientIdInput');
 const spotifyClientSecretInput = document.getElementById('spotifyClientSecretInput');
-const spotifyStatus      = document.getElementById('spotifyStatus');
+const spotifyStatus = document.getElementById('spotifyStatus');
+const appPasswordInput = document.getElementById('soloraAppPasswordInput');
 
 // ─────────────────────────────────────────────────
 // Settings panel toggle
@@ -140,7 +141,7 @@ function toggleBridgePlayback(card, track) {
   }
 
   // Switch to a new track
-  const streamUrl = `${url}/bridge/stream/${encodeURIComponent(trackId)}?token=${encodeURIComponent(token)}`;
+  const streamUrl = bridgeAuthUrl(`${url}/bridge/stream/${encodeURIComponent(trackId)}?token=${encodeURIComponent(token)}`);
   logActivity(`[Bridge] Streaming: ${track.title} — ${track.artist || ''}`);
   bridgeAudio.src = streamUrl;
   bridgePlayingTrackId = trackId;
@@ -156,6 +157,17 @@ function toggleBridgePlayback(card, track) {
 
 bridgeAudio.addEventListener('ended', () => stopBridgePlayback());
 bridgeAudio.addEventListener('error', () => stopBridgePlayback());
+
+function bridgeAuthUrl(u) {
+  const password = sessionStorage.getItem('solora_app_password') || '';
+  if (!password) return u;
+  try {
+    const x = new URL(u);
+    x.username = encodeURIComponent('solora');
+    x.password = encodeURIComponent(password);
+    return x.toString();
+  } catch { return u; }
+}
 
 function logActivity(msg) {
   if (!terminalLogs) return;
@@ -323,6 +335,14 @@ if (spotifyClientSecretInput) {
   });
 }
 
+if (appPasswordInput) {
+  appPasswordInput.value = sessionStorage.getItem('solora_app_password') || '';
+  appPasswordInput.addEventListener('change', () => {
+    const v = appPasswordInput.value;
+    v ? sessionStorage.setItem('solora_app_password', v) : sessionStorage.removeItem('solora_app_password');
+  });
+}
+
 // ─────────────────────────────────────────────────
 // Navidrome Test & Status Feedback
 // ─────────────────────────────────────────────────
@@ -351,7 +371,7 @@ async function testNavidromeConnection(silent = false) {
   setNavidromeStatus('checking', 'Checking Navidrome credentials...');
 
   try {
-    const res = await fetch(`${base}/api/navidrome-test`, {
+    const res = await apiFetch(`${base}/api/navidrome-test`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ user, pass, navidromeUrl })
@@ -406,6 +426,21 @@ function authHeaders() {
   if (clientId) headers['X-Spotify-Client-Id'] = clientId;
   if (clientSecret) headers['X-Spotify-Client-Secret'] = clientSecret;
   return headers;
+}
+
+let _authToastCooldown = false;
+function apiFetch(input, init = {}) {
+  const headers = new Headers(init.headers || {});
+  const password = sessionStorage.getItem('solora_app_password') || '';
+  if (password && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${password}`);
+  return apiFetch(input, { ...init, headers }).then(res => {
+    if (res.status === 401 && !_authToastCooldown) {
+      _authToastCooldown = true;
+      showToast('🔒 Authentication required — enter your Solora app password in Settings.', 8000);
+      setTimeout(() => { _authToastCooldown = false; }, 10000);
+    }
+    return res;
+  });
 }
 
 // ─────────────────────────────────────────────
@@ -490,7 +525,7 @@ inspectBtn.addEventListener('click', async () => {
   `;
 
   try {
-    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
+    const res  = await apiFetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) {
@@ -564,7 +599,7 @@ async function addIndividualTrack() {
   trackList.scrollTop = trackList.scrollHeight;
 
   try {
-    const res  = await fetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
+    const res  = await apiFetch(`${base}/api/metadata?url=${encodeURIComponent(url)}`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) throw new Error(data.error || 'Failed to fetch track');
@@ -622,7 +657,7 @@ async function runSpotifySearch() {
   spotifySearchBtn.disabled = true;
   try {
     logActivity(`[Spotify Search] ${q}`);
-    const res = await fetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: authHeaders() });
+    const res = await apiFetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
@@ -1031,7 +1066,7 @@ downloadSelectedZipBtn.addEventListener('click', () => {
   };
 
     cancelStream = readSSEStream(
-      fetch(`${base}/api/zip-start`, {
+      apiFetch(`${base}/api/zip-start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ tracks: selected })
@@ -1142,7 +1177,7 @@ sendToNavidromeBtn.addEventListener('click', () => {
   const navUrl     = (navidromeUrlInput?.value.trim() || localStorage.getItem('solora_navidrome_url') || '').replace(/\/+$/, '');
 
     cancelStream = readSSEStream(
-      fetch(`${base}/api/send-to-navidrome`, {
+      apiFetch(`${base}/api/send-to-navidrome`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders() },
         body: JSON.stringify({ 
@@ -1254,7 +1289,7 @@ function triggerSingleNavidrome(track, card, base) {
   const navUrl  = (navidromeUrlInput?.value.trim() || localStorage.getItem('solora_navidrome_url') || '').replace(/\/+$/, '');
 
   const cancelStream = readSSEStream(
-    fetch(`${base}/api/send-to-navidrome`, {
+    apiFetch(`${base}/api/send-to-navidrome`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
       body: JSON.stringify({ 
@@ -1358,7 +1393,7 @@ async function triggerOnDemandDownload(track, card, base) {
   };
 
   try {
-    const response = await fetch(downloadUrl, { headers: authHeaders(), signal: abortController.signal });
+    const response = await apiFetch(downloadUrl, { headers: authHeaders(), signal: abortController.signal });
 
     // Notify if the server fell back to spotdl
     if (response.headers.get('X-Solora-Fallback') === 'spotdl') {

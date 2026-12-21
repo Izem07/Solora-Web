@@ -81,6 +81,47 @@ function requireBridgeToken(req, res, next) {
   next();
 }
 
+// ─────────────────────────────────────────────
+// App-level password auth — gates all /api and /bridge routes.
+// Set SOLORA_PASSWORD in .env (or container env) before exposing publicly.
+// Accepts Authorization: Bearer <password> or Basic <user>:<password> (query / Basic URL userinfo works too).
+// ─────────────────────────────────────────────
+const APP_PASSWORD = process.env.SOLORA_PASSWORD || '';
+
+function equalConstantTime(a, b) {
+  const ba = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
+
+function appPasswordFromReq(req) {
+  const header = req.headers.authorization || '';
+  if (header.startsWith('Bearer ')) return header.slice(7).trim();
+  if (header.toLowerCase().startsWith('basic ')) {
+    const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
+    const sep = decoded.indexOf(':');
+    if (sep === -1) return '';
+    return decoded.slice(sep + 1);
+  }
+  return '';
+}
+
+function requireAppPassword(req, res, next) {
+  if (!APP_PASSWORD) {
+    return res.status(500).json({ error: 'SOLORA_PASSWORD is not configured on this server.' });
+  }
+  const provided = appPasswordFromReq(req);
+  if (!provided || !equalConstantTime(provided, APP_PASSWORD)) {
+    return res.status(401).json({ error: 'Authentication required.' });
+  }
+  next();
+}
+
+// Gate every /api and /bridge route before route-specific checks (e.g. BRIDGE_TOKEN).
+app.use('/api', requireAppPassword);
+app.use('/bridge', requireAppPassword);
+
 // Reject every non-GET request on bridge routes.
 app.all('/bridge/*', (req, res, next) => {
   if (req.method !== 'GET') {

@@ -433,7 +433,7 @@ function apiFetch(input, init = {}) {
   const headers = new Headers(init.headers || {});
   const password = sessionStorage.getItem('solora_app_password') || '';
   if (password && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${password}`);
-  return apiFetch(input, { ...init, headers }).then(res => {
+  return fetch(input, { ...init, headers }).then(res => {
     if (res.status === 401 && !_authToastCooldown) {
       _authToastCooldown = true;
       showToast('🔒 Authentication required — enter your Solora app password in Settings.', 8000);
@@ -443,7 +443,7 @@ function apiFetch(input, init = {}) {
   });
 }
 
-// ─────────────────────────────────────────────
+// ─────────────────────────────────────────────────
 // SSE stream reader helper
 // callback(msg) is called for each parsed JSON event
 // returns a cancel function
@@ -823,6 +823,7 @@ function appendTrackCard(track, base) {
           <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
             ${isSentToNav ? '✓' : '🚀'}
           </button>
+          <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
           <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
             ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
           </button>
@@ -847,16 +848,16 @@ function appendTrackCard(track, base) {
     if (navidromeSentIds.includes(track.id)) {
       if (!confirm(`"${track.title}" was already sent to Navidrome. Send again?`)) return;
     }
-      triggerSingleNavidrome(track, card, base);
-    });
+    triggerSingleNavidrome(track, card, base);
+  });
 
-    card.querySelector('.btn-play-action').addEventListener('click', e => {
-      e.stopPropagation();
-      toggleBridgePlayback(card, track);
-    });
+  card.querySelector('.btn-play-action')?.addEventListener('click', e => {
+    e.stopPropagation();
+    toggleBridgePlayback(card, track);
+  });
 
-    // Flash the new card so the user sees it was added
-    card.classList.add('track-added');
+  // Flash the new card so the user sees it was added
+  card.classList.add('track-added');
   setTimeout(() => card.classList.remove('track-added'), 800);
 
   trackList.appendChild(card);
@@ -959,7 +960,7 @@ function renderMetadata(data, base) {
       triggerSingleNavidrome(track, card, base);
     });
 
-    card.querySelector('.btn-play-action').addEventListener('click', e => {
+    card.querySelector('.btn-play-action')?.addEventListener('click', e => {
       e.stopPropagation();
       toggleBridgePlayback(card, track);
     });
@@ -1065,12 +1066,12 @@ downloadSelectedZipBtn.addEventListener('click', () => {
     selected.forEach(t => hideTrackProgress(t.id));
   };
 
-    cancelStream = readSSEStream(
-      apiFetch(`${base}/api/zip-start`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ tracks: selected })
-      }),
+  cancelStream = readSSEStream(
+    apiFetch(`${base}/api/zip-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ tracks: selected })
+    }),
     (msg) => {
       if (done) return;
       if (msg.type === 'log') {
@@ -1176,18 +1177,18 @@ sendToNavidromeBtn.addEventListener('click', () => {
   const navPass    = navidromePassInput?.value || '';
   const navUrl     = (navidromeUrlInput?.value.trim() || localStorage.getItem('solora_navidrome_url') || '').replace(/\/+$/, '');
 
-    cancelStream = readSSEStream(
-      apiFetch(`${base}/api/send-to-navidrome`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...authHeaders() },
-        body: JSON.stringify({ 
-          tracks: selected, 
-          destinationDir: targetDir,
-          navidromeUser: navUser,
-          navidromePass: navPass,
-          navidromeUrl: navUrl
-        })
-      }),
+  cancelStream = readSSEStream(
+    apiFetch(`${base}/api/send-to-navidrome`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({
+        tracks: selected,
+        destinationDir: targetDir,
+        navidromeUser: navUser,
+        navidromePass: navPass,
+        navidromeUrl: navUrl
+      })
+    }),
     (msg) => {
       if (done) return;
       if (msg.type === 'log') {
@@ -1292,8 +1293,8 @@ function triggerSingleNavidrome(track, card, base) {
     apiFetch(`${base}/api/send-to-navidrome`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders() },
-      body: JSON.stringify({ 
-        tracks: [track], 
+      body: JSON.stringify({
+        tracks: [track],
         destinationDir: targetDir,
         navidromeUser: navUser,
         navidromePass: navPass,

@@ -5,3 +5,14 @@ downloads/*
 temp_cache/*
 !temp_cache/.gitkeep
 cookies.txt
+
+# Impeccable design tooling (local runtime output)
+.pi/
+.impeccable/config.local.json
+.impeccable/hook.cache.json
+.impeccable/hook.pending.json
+.impeccable/*.png
+.impeccable/review/
+.impeccable/questions/
+.impeccable/live/
+.impeccable/mocks/

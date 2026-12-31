@@ -14,7 +14,10 @@
 - **Navidrome Direct Sync** — download tagged MP3s straight to your music library folder; triggers an automatic library scan via the Subsonic API
 - **6× Parallel Downloads** — concurrent yt-dlp workers for both ZIP and Navidrome jobs
 - **Add Individual Tracks** — append any Spotify track URL to the current list on the fly
-- **Spotify Track Search** — search Spotify directly in the UI (Client Credentials flow, credentials stay server-side), then + Add / Download MP3 / Sync to Navidrome from results
+- **Credential-Free Track Search** — search iTunes, Deezer and YouTube straight from the UI with **no Spotify account or developer credentials needed**. Pick a source (or "All sources" to merge iTunes + Deezer), then + Add / Download MP3 / Sync to Navidrome.
+- **Optional Spotify Search** — add `SPOTIFY_CLIENT_ID` / `SPOTIFY_CLIENT_SECRET` only if you want the Spotify source in the dropdown
+- **Auto-filled Settings** — the server reports its own config (`/api/config`), so Navidrome URL/user, music dir, bridge state and the default search source are filled in for you and stay editable; "↺ Reset to defaults" clears your overrides
+- **Tool Detection** — yt-dlp / ffmpeg are detected on PATH *and* in the usual Windows install folders (winget, scoop, chocolatey, pip), with a clear warning in the UI when something is missing
 - **Visual Status** — green glow = downloaded to browser, blue glow = synced to Navidrome
 - **Stream Bridge** — secure, read-only audio streaming bridge: proxy Navidrome audio over HTTPS via `GET /bridge/stream/:id` and `GET /bridge/tracks`, protected by `BRIDGE_TOKEN`, rate-limited, GET-only, exposing no Navidrome admin/write routes
 
@@ -95,7 +98,8 @@ NAVIDROME_BRIDGE_FOLDER_ID=
 
 # ── Spotify Web API (Client Credentials — server-side only) ──────────
 # Get these from https://developer.spotify.com/dashboard. Never expose them to the browser.
-SPOTIFY_CLIENT_ID=
+SEARCH_PROVIDER=auto   # auto | itunes | deezer | youtube | spotify
+SPOTIFY_CLIENT_ID=      # optional, only for the spotify source
 SPOTIFY_CLIENT_SECRET=
 
 ```

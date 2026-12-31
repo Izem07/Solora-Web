@@ -38,6 +38,9 @@ const bridgeEnabledToggle= document.getElementById('bridgeEnabledToggle');
 const bridgeUrlInput     = document.getElementById('bridgeUrlInput');
 const bridgeTokenInput   = document.getElementById('bridgeTokenInput');
 const bridgeStatus       = document.getElementById('bridgeStatus');
+const searchSourceSelect = document.getElementById('searchSourceSelect');
+const toolsStatus        = document.getElementById('toolsStatus');
+const resetDefaultsBtn   = document.getElementById('resetDefaultsBtn');
 const spotifyClientIdInput = document.getElementById('spotifyClientIdInput');
 const spotifyClientSecretInput = document.getElementById('spotifyClientSecretInput');
 const spotifyStatus = document.getElementById('spotifyStatus');
@@ -73,6 +76,85 @@ function escapeHtml(text) {
   return d.innerHTML;
 }
 
+// ─────────────────────────────────────────────────
+// Icons — authored SVG, one stroke weight
+// ─────────────────────────────────────────────────
+const ICONS = {
+  play:     '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.5 3.6 12 8l-6.5 4.4z" fill="currentColor" stroke="none"/></svg>',
+  pause:    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.6v8.8M10 3.6v8.8"/></svg>',
+  sendNav:  '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.6v7.8"/><path d="m5 7.6 3 3 3-3"/><path d="M3 13.2h10"/></svg>',
+  check:    '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.6 8.4 6.6 11.4 12.4 4.8"/></svg>',
+  spinner:  '<svg viewBox="0 0 16 16" aria-hidden="true" class="spin"><circle cx="8" cy="8" r="5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-dasharray="24 10"/></svg>',
+};
+
+// ─────────────────────────────────────────────────
+// Views — side rail + one workspace
+// ─────────────────────────────────────────────────
+const VIEWS = ['find', 'job', 'library', 'settings'];
+let currentView = 'find';
+
+function showView(name) {
+  if (!VIEWS.includes(name)) name = 'find';
+  currentView = name;
+  VIEWS.forEach(v => {
+    const el = document.getElementById(`view-${v}`);
+    if (el) el.classList.toggle('hidden', v !== name);
+  });
+  document.querySelectorAll('.nav-item').forEach(btn => {
+    const on = btn.dataset.view === name;
+    if (on) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  if (name === 'settings' || name === 'library') {
+    const firstField = document.querySelector(`#view-${name} input`);
+    if (firstField && window.innerWidth > 980) firstField.focus({ preventScroll: true });
+  }
+  window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+}
+
+document.querySelectorAll('.nav-item').forEach(btn => {
+  btn.addEventListener('click', () => showView(btn.dataset.view));
+});
+
+let navidromeConnected = null; // null = unknown, true = ping ok, false = ping failed
+
+function updateRailStatus() {
+  const navStat = document.getElementById('railNavidrome');
+  const navDot  = document.getElementById('navNavDot');
+  const navUrl  = (document.getElementById('navidromeUrlInput')?.value || '').trim();
+  const navUser = (document.getElementById('navidromeUserInput')?.value || '').trim();
+  if (navStat) {
+    const span = navStat.querySelector('span');
+    const known = !!(navUrl && navUser);
+    if (span) {
+      span.textContent = !known ? 'Navidrome not set'
+        : navidromeConnected === true ? 'Navidrome connected'
+        : navidromeConnected === false ? 'Navidrome unreachable'
+        : 'Navidrome configured';
+    }
+    navStat.classList.toggle('ok', known && navidromeConnected !== false);
+    navStat.classList.toggle('bad', !known || navidromeConnected === false);
+  }
+  if (navDot) {
+    navDot.classList.toggle('ok', navidromeConnected === true);
+    navDot.classList.toggle('bad', !!navUrl && navidromeConnected === false);
+  }
+  const bridgeStat = document.getElementById('railBridge');
+  if (bridgeStat) {
+    const enabled = document.getElementById('bridgeEnabledToggle')?.checked;
+    const span = bridgeStat.querySelector('span');
+    if (span) span.textContent = enabled ? 'Bridge on' : 'Bridge off';
+    bridgeStat.classList.toggle('ok', !!enabled);
+  }
+}
+
+function setJobBadge(text) {
+  const badge = document.getElementById('navJobCount');
+  if (!badge) return;
+  if (text) { badge.textContent = text; badge.hidden = false; }
+  else { badge.hidden = true; }
+}
+
 function formatDuration(ms) {
   if (!ms) return '--:--';
   const s = Math.floor(ms / 1000);
@@ -96,11 +178,11 @@ function updateBridgePlayButtons(trackId, isPlaying) {
   document.querySelectorAll(`.btn-play-action[data-id="${trackId}"]`).forEach(btn => {
     if (isPlaying) {
       btn.classList.add('playing');
-      btn.textContent = '⏸';
+      btn.innerHTML = ICONS.pause;
       btn.title = 'Pause stream';
     } else {
       btn.classList.remove('playing');
-      btn.textContent = '▶';
+      btn.innerHTML = ICONS.play;
       btn.title = 'Stream via Bridge';
     }
   });
@@ -277,6 +359,7 @@ if (navidromeUrlInput) {
   navidromeUrlInput.addEventListener('change', () => {
     const v = navidromeUrlInput.value.trim().replace(/\/+$/, '');
     v ? localStorage.setItem('solora_navidrome_url', v) : localStorage.removeItem('solora_navidrome_url');
+    updateRailStatus();
   });
 }
 
@@ -285,6 +368,7 @@ if (navidromeUserInput) {
   navidromeUserInput.addEventListener('change', () => {
     const v = navidromeUserInput.value.trim();
     v ? localStorage.setItem('solora_navidrome_user', v) : localStorage.removeItem('solora_navidrome_user');
+    updateRailStatus();
   });
 }
 
@@ -300,6 +384,7 @@ if (bridgeEnabledToggle) {
   bridgeEnabledToggle.checked = localStorage.getItem('solora_bridge_enabled') === 'true';
   bridgeEnabledToggle.addEventListener('change', () => {
     localStorage.setItem('solora_bridge_enabled', bridgeEnabledToggle.checked ? 'true' : 'false');
+    updateRailStatus();
   });
 }
 
@@ -379,13 +464,19 @@ async function testNavidromeConnection(silent = false) {
     const data = await res.json();
 
     if (res.ok && data.success) {
+      navidromeConnected = true;
+      updateRailStatus();
       setNavidromeStatus('success', `✓ ${data.message}`);
       return true;
     } else {
+      navidromeConnected = false;
+      updateRailStatus();
       setNavidromeStatus('error', `❌ ${data.message || 'Authentication failed'}`);
       return false;
     }
   } catch (err) {
+    navidromeConnected = false;
+    updateRailStatus();
     setNavidromeStatus('error', `❌ Cannot reach server: ${err.message}`);
     return false;
   } finally {
@@ -641,7 +732,7 @@ let spotifySearchDebounce = null;
 async function runSpotifySearch() {
   const q = (spotifySearchInput?.value || '').trim();
   if (!q) {
-    trackList.innerHTML = `<div class="placeholder">Search Spotify for a song, artist, or album…</div>`;
+    trackList.innerHTML = `<div class="placeholder">Search for a song, artist, or album…</div>`;
     collectionHeader.classList.add('hidden');
     selectionToolbar.classList.add('hidden');
     spotifySearchStatus?.classList.add('hidden');
@@ -656,11 +747,21 @@ async function runSpotifySearch() {
 
   spotifySearchBtn.disabled = true;
   try {
-    logActivity(`[Spotify Search] ${q}`);
-    const res = await apiFetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20`, { headers: authHeaders() });
+    const source = searchSourceSelect?.value || localStorage.getItem('solora_search_source') || 'auto';
+    logActivity(`[Search:${source}] ${q}`);
+    const res = await apiFetch(`${base}/api/search?q=${encodeURIComponent(q)}&limit=20&source=${encodeURIComponent(source)}`, { headers: authHeaders() });
     const data = await res.json();
 
     if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    if (spotifySearchStatus) {
+      const used = (data.tracks || []).reduce((acc, t) => {
+        const s = t.source || data.source || 'search';
+        acc[s] = (acc[s] || 0) + 1;
+        return acc;
+      }, {});
+      spotifySearchStatus.textContent = `${(data.tracks || []).length} result(s) — ` +
+        Object.entries(used).map(([s, n]) => `${n} ${s}`).join(', ');
+    }
     renderSearchResults(data, base);
   } catch (err) {
     trackList.innerHTML = `<div class="placeholder" style="color:#ef4444">❌ ${err.message}</div>`;
@@ -699,7 +800,7 @@ function renderSearchResults(data, base) {
 
   const tracks = data.tracks || [];
   if (!tracks.length) {
-    trackList.innerHTML = `<div class="placeholder">No Spotify tracks matched "${escapeHtml(data.query || '')}".</div>`;
+    trackList.innerHTML = `<div class="placeholder">No tracks matched "${escapeHtml(data.query || '')}".</div>`;
     return;
   }
 
@@ -735,9 +836,9 @@ function renderSearchResults(data, base) {
             <button class="btn-track-add${isAdded ? ' added' : ''}" data-id="${escapeHtml(track.id)}" title="${isAdded ? 'Already in the current list' : 'Add this track to the current list'}">
               ${isAdded ? '✓ Added' : '+ Add'}
             </button>
-            <button class="btn-play-action${bridgeCfg.enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
+            <button class="btn-play-action${bridgeCfg.enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
             <button class="btn-download-action">Download MP3</button>
-            <button class="btn-send-nav" title="Sync to Navidrome">🚀</button>
+            <button class="btn-send-nav" title="Sync to Navidrome">${ICONS.sendNav}</button>
           </div>
         </div>
       </div>
@@ -821,9 +922,9 @@ function appendTrackCard(track, base) {
         <span class="track-duration">${formatDuration(track.durationMs)}</span>
         <div class="track-btn-row">
           <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
-            ${isSentToNav ? '✓' : '🚀'}
+            ${isSentToNav ? ICONS.check : ICONS.sendNav}
           </button>
-          <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
+          <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
           <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
             ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
           </button>
@@ -928,9 +1029,9 @@ function renderMetadata(data, base) {
           <span class="track-duration">${formatDuration(track.durationMs)}</span>
           <div class="track-btn-row">
             <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
-              ${isSentToNav ? '✓' : '🚀'}
+              ${isSentToNav ? ICONS.check : ICONS.sendNav}
             </button>
-            <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">▶</button>
+            <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
             <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
               ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
             </button>
@@ -1043,6 +1144,7 @@ downloadSelectedZipBtn.addEventListener('click', () => {
   const base = getBaseUrl();
   downloadSelectedZipBtn.disabled = true;
   downloadSelectedZipBtn.textContent = 'Preparing...';
+  showView('job');
 
   showProgress(`Starting download for ${selected.length} track(s)...`);
   logActivity(`[Zip] Starting SSE job for ${selected.length} tracks...`);
@@ -1052,7 +1154,7 @@ downloadSelectedZipBtn.addEventListener('click', () => {
 
   const cleanup = () => {
     downloadSelectedZipBtn.disabled = false;
-    downloadSelectedZipBtn.textContent = '⚡ Download Selected (.zip)';
+    downloadSelectedZipBtn.textContent = 'Download selected (.zip)';
   };
 
   cancelBtn.onclick = () => {
@@ -1116,7 +1218,7 @@ downloadSelectedZipBtn.addEventListener('click', () => {
         document.body.removeChild(a);
 
         setProgress(100, 'ZIP complete!');
-        showToast(`⚡ ZIP downloaded (${msg.data.count} tracks)!`);
+        showToast(`ZIP downloaded — ${msg.data.count} tracks`);
         logActivity('[Zip] Complete.');
         hideProgress(2500);
         cleanup();
@@ -1151,6 +1253,7 @@ sendToNavidromeBtn.addEventListener('click', () => {
 
   sendToNavidromeBtn.disabled  = true;
   sendToNavidromeBtn.textContent = 'Syncing...';
+  showView('job');
 
   showProgress(`Sending ${selected.length} track(s) to Navidrome...`);
   logActivity(`[Navidrome] Syncing ${selected.length} tracks → ${targetDir || '(server default)'}`);
@@ -1160,7 +1263,7 @@ sendToNavidromeBtn.addEventListener('click', () => {
 
   const cleanup = () => {
     sendToNavidromeBtn.disabled  = false;
-    sendToNavidromeBtn.textContent = '🚀 Send to Navidrome';
+    sendToNavidromeBtn.textContent = 'Send to Navidrome';
   };
 
   cancelBtn.onclick = () => {
@@ -1216,7 +1319,7 @@ sendToNavidromeBtn.addEventListener('click', () => {
         hideTrackProgress(msg.data.id);
       } else if (msg.type === 'done') {
         setProgress(100, `Synced ${msg.data.succeeded}/${msg.data.total} tracks!`);
-        let toast = `🚀 Synced ${msg.data.succeeded} track${msg.data.succeeded === 1 ? '' : 's'} to Navidrome!`;
+        let toast = `Synced ${msg.data.succeeded} track${msg.data.succeeded === 1 ? '' : 's'} to Navidrome`;
         if (msg.data.scanTriggered) toast += ' (Library scan started)';
         showToast(toast);
         logActivity(`[Navidrome] Done: ${msg.data.succeeded} succeeded, ${msg.data.failed} failed → ${msg.data.targetDir}`);
@@ -1280,6 +1383,7 @@ function triggerSingleNavidrome(track, card, base) {
   if (navBtn) { navBtn.disabled = true; navBtn.textContent = '⏳'; navBtn.title = 'Sending...'; }
   showTrackProgress(track.id);
   setTrackProgress(track.id, 0);
+  showView('job');
   showProgress(`Sending to Navidrome: ${track.title}...`);
   logActivity(`[Navidrome] Sending: ${track.title} - ${track.artist || ''}`);
 
@@ -1316,7 +1420,7 @@ function triggerSingleNavidrome(track, card, base) {
         hideTrackProgress(track.id);
         setProgress(95, `Finalizing: ${track.title}...`);
         markTrackSentToNav(track.id);
-        showToast(`🚀 "${track.title}" sent to Navidrome!`);
+        showToast(`Sent "${track.title}" to Navidrome`);
         logActivity(`[Navidrome] ✓ Sent: ${track.title}`);
       } else if (msg.type === 'track_fail') {
         hideTrackProgress(track.id);
@@ -1324,12 +1428,12 @@ function triggerSingleNavidrome(track, card, base) {
         hideProgress(3000);
         showToast(`❌ Failed to send "${track.title}": ${msg.data.error}`);
         logActivity(`[Navidrome Error] ${track.title}: ${msg.data.error}`);
-        if (navBtn) { navBtn.disabled = false; navBtn.textContent = '🚀'; navBtn.title = 'Send to Navidrome'; }
+        if (navBtn) { navBtn.disabled = false; navBtn.innerHTML = ICONS.sendNav; navBtn.title = 'Send to Navidrome'; }
         done = true;
       } else if (msg.type === 'done') {
         // scan triggered notification
         setProgress(100, `✓ Sent to Navidrome!`);
-        if (msg.data.scanTriggered) showToast(`🚀 "${track.title}" sent! Library scan started.`);
+        if (msg.data.scanTriggered) showToast(`Sent "${track.title}" — library scan started`);
         hideProgress(2200);
         done = true;
       }
@@ -1341,7 +1445,7 @@ function triggerSingleNavidrome(track, card, base) {
       hideProgress(3000);
       showToast(`❌ Navidrome error: ${err.message}`);
       logActivity(`[Navidrome Error] ${err.message}`);
-      if (navBtn) { navBtn.disabled = false; navBtn.textContent = '🚀'; navBtn.title = 'Send to Navidrome'; }
+      if (navBtn) { navBtn.disabled = false; navBtn.innerHTML = ICONS.sendNav; navBtn.title = 'Send to Navidrome'; }
     }
   );
 
@@ -1353,7 +1457,7 @@ function triggerSingleNavidrome(track, card, base) {
     hideProgress(0);
     showToast('⚠️ Navidrome send cancelled.');
     logActivity(`[Navidrome] Cancelled: ${track.title}`);
-    if (navBtn) { navBtn.disabled = false; navBtn.textContent = '🚀'; navBtn.title = 'Send to Navidrome'; }
+    if (navBtn) { navBtn.disabled = false; navBtn.innerHTML = ICONS.sendNav; navBtn.title = 'Send to Navidrome'; }
   };
 }
 
@@ -1367,6 +1471,7 @@ async function triggerOnDemandDownload(track, card, base) {
   }
 
   isSingleDownloading = true;
+  showView('job');
   const btn = card.querySelector('.btn-download-action');
   if (btn) { btn.classList.add('downloading'); btn.textContent = 'Downloading...'; btn.disabled = true; }
 
@@ -1381,7 +1486,8 @@ async function triggerOnDemandDownload(track, card, base) {
     album:      track.album    || '',
     year:       track.year     || '',
     coverArt:   track.coverArt || '',
-    spotifyUrl: track.spotifyUrl || ''
+    spotifyUrl: track.spotifyUrl || '',
+    youtubeUrl: track.youtubeUrl || ''
   });
 
   const downloadUrl = `${base}/api/download-track?${params}`;
@@ -1451,7 +1557,7 @@ async function triggerOnDemandDownload(track, card, base) {
     URL.revokeObjectURL(objectUrl);
 
     setProgress(100, 'Download complete!');
-    showToast(`⚡ Downloaded: ${track.title}!`);
+    showToast(`Downloaded: ${track.title}`);
     logActivity(`[Download] ✓ Finished: ${track.title}`);
     markTrackAsDownloaded(track.id);
     hideProgress(2000);
@@ -1483,3 +1589,128 @@ async function triggerOnDemandDownload(track, card, base) {
     }
   }
 }
+// ─────────────────────────────────────────────────
+// Server config → auto-fill obvious defaults
+// Everything here stays editable in Settings: values are only written into
+// empty fields, and "Reset to defaults" clears your saved overrides.
+// ─────────────────────────────────────────────────
+let serverConfig = null;
+
+const SETTING_KEYS = [
+  'solora_server_url', 'solora_navidrome_url', 'solora_navidrome_dir',
+  'solora_navidrome_user', 'solora_navidrome_pass', 'solora_bridge_enabled',
+  'solora_bridge_url', 'solora_bridge_token', 'solora_search_source',
+  'solora_spotify_client_id', 'solora_spotify_client_secret',
+];
+
+function setIfEmpty(input, value, label, filled) {
+  if (!input || !value) return;
+  if (input.value && input.value.trim()) return;
+  input.value = value;
+  filled.push(label);
+}
+
+function persistSetting(input, key, isCheckbox = false) {
+  if (!input) return;
+  const v = isCheckbox ? (input.checked ? 'true' : 'false') : input.value;
+  if (v && v !== '') localStorage.setItem(key, v);
+}
+
+function renderToolsStatus(tools) {
+  if (!toolsStatus) return;
+  const missing = [];
+  if (!tools?.ytdlp?.available) missing.push('yt-dlp');
+  if (!tools?.ffmpeg?.available) missing.push('ffmpeg');
+
+  if (!missing.length) {
+    toolsStatus.className = 'settings-tools-status ok';
+    toolsStatus.textContent = '✓ yt-dlp and ffmpeg detected — downloads ready.';
+    return;
+  }
+  toolsStatus.className = 'settings-tools-status error';
+  const cmds = missing.map(m => (m === 'yt-dlp' ? 'winget install yt-dlp' : 'winget install ffmpeg')).join(' ; ');
+  toolsStatus.textContent = `⚠️ Missing: ${missing.join(', ')} — downloads will fail. Install and restart Solora:  ${cmds}`;
+}
+
+async function loadServerConfig() {
+  const base = getBaseUrl();
+  if (base === null) return;
+  try {
+    const res = await fetch(`${base}/api/config`);
+    if (!res.ok) return;
+    serverConfig = await res.json();
+  } catch (_) {
+    return;
+  }
+
+  // ── Search source selector (default comes from the server, user can change it) ──
+  if (searchSourceSelect) {
+    const sources = [{ id: 'auto', label: 'All sources' }, ...(serverConfig.search?.sources || [])];
+    const saved = localStorage.getItem('solora_search_source') || serverConfig.search?.defaultSource || 'auto';
+    searchSourceSelect.innerHTML = sources
+      .map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.label)}</option>`)
+      .join('');
+    searchSourceSelect.value = sources.some(s => s.id === saved) ? saved : 'auto';
+    if (!searchSourceSelect.dataset.wired) {
+      searchSourceSelect.dataset.wired = '1';
+      searchSourceSelect.addEventListener('change', () => {
+        localStorage.setItem('solora_search_source', searchSourceSelect.value);
+        if (spotifySearchInput && spotifySearchInput.value.trim()) runSpotifySearch();
+      });
+    }
+  }
+
+  // ── Auto-fill empty settings with values the server already knows ──
+  const filled = [];
+  setIfEmpty(navidromeUrlInput, serverConfig.navidrome?.url, 'Navidrome URL', filled);
+  setIfEmpty(navidromeUserInput, serverConfig.navidrome?.user, 'Navidrome user', filled);
+  setIfEmpty(navidromeDirInput, serverConfig.navidrome?.dir, 'music directory', filled);
+
+  // The bridge obviously lives on the same address this page was opened from
+  if (serverConfig.bridge?.enabled) {
+    setIfEmpty(bridgeUrlInput, window.location.origin, 'bridge URL', filled);
+    if (bridgeEnabledToggle && !bridgeEnabledToggle.checked) {
+      bridgeEnabledToggle.checked = true;
+      filled.push('bridge playback');
+    }
+  }
+
+  // Keep the auto-filled values after a reload (still editable in Settings)
+  persistSetting(navidromeUrlInput, 'solora_navidrome_url');
+  persistSetting(navidromeUserInput, 'solora_navidrome_user');
+  persistSetting(navidromeDirInput, 'solora_navidrome_dir');
+  persistSetting(bridgeUrlInput, 'solora_bridge_url');
+  persistSetting(bridgeEnabledToggle, 'solora_bridge_enabled', true);
+
+  renderToolsStatus(serverConfig.tools);
+  updateRailStatus();
+
+  if (filled.length) {
+    logActivity(`[Config] Auto-filled from server: ${filled.join(', ')}`);
+  }
+  if (serverConfig.authRequired && !sessionStorage.getItem('solora_app_password')) {
+    showToast('🔑 This server is password protected — enter the Solora app password in Settings.', 8000);
+  }
+  if (navidromeUrlInput?.value.trim() && navidromeUserInput?.value.trim()) {
+    testNavidromeConnection(true);
+  }
+  if (serverConfig.tools && !serverConfig.tools.ytdlp?.available) {
+    showToast('⚠️ yt-dlp is not installed on the server — downloads will fail until you install it.', 8000);
+  }
+}
+
+if (resetDefaultsBtn) {
+  resetDefaultsBtn.addEventListener('click', () => {
+    if (!confirm('Clear your saved settings and refill with the server defaults?')) return;
+    SETTING_KEYS.forEach(k => localStorage.removeItem(k));
+    [navidromeUrlInput, navidromeUserInput, navidromeDirInput, bridgeUrlInput, bridgeTokenInput,
+     spotifyClientIdInput, spotifyClientSecretInput, serverInput].forEach(i => { if (i) i.value = ''; });
+    if (bridgeEnabledToggle) bridgeEnabledToggle.checked = false;
+    showView('find');
+updateRailStatus();
+loadServerConfig();
+    showToast('↺ Settings reset to server defaults.');
+  });
+}
+
+loadServerConfig();

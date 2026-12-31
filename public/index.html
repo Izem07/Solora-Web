@@ -3,174 +3,250 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Solora | Music Inspector & Downloader</title>
+  <title>Solora — Spotify inspector, downloader &amp; Navidrome sync</title>
   <link rel="icon" type="image/jpeg" href="solora-icon.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <div class="app-container">
-    <header class="header">
-      <div class="logo">
-        <img src="solora-icon.jpg" alt="Solora Logo" class="logo-img">
-        <h1>SOLORA</h1>
-      </div>
-      <p class="subtitle">Inspect &bull; Download &bull; Navidrome Sync</p>
-    </header>
+<div class="app">
 
-    <main>
+  <!-- ── Rail ─────────────────────────────────────────────── -->
+  <aside class="rail">
+    <div class="rail-brand">
+      <img src="solora-icon.jpg" alt="" class="brand-mark">
+      <span class="brand-name">Solora</span>
+    </div>
 
-      <!-- ── Settings Panel (collapsed by default) ── -->
-      <div class="settings-panel" id="settingsPanel">
-        <button class="settings-toggle" id="settingsToggle" type="button">
-          <span class="settings-icon">⚙</span>
-          <span class="settings-label">Settings</span>
-          <span class="settings-chevron">▾</span>
-        </button>
+    <nav class="rail-nav" aria-label="Sections">
+      <button class="nav-item" data-view="find" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17"/></svg>
+        <span>Find</span>
+      </button>
+      <button class="nav-item" data-view="job" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6 8.5 4 4 4-4"/><path d="M3.5 16h13"/></svg>
+        <span>Job</span>
+        <span class="nav-count" id="navJobCount" hidden></span>
+      </button>
+      <button class="nav-item" data-view="library" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 14.5V5l8-1.6v9.4"/><circle cx="5.5" cy="14.6" r="2"/><circle cx="13.5" cy="12.8" r="2"/></svg>
+        <span>Library</span>
+        <span class="nav-dot" id="navNavDot" title="Navidrome connection"></span>
+      </button>
+      <button class="nav-item" data-view="settings" type="button">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 6h12"/><path d="M4 14h12"/><circle cx="8" cy="6" r="1.8"/><circle cx="12.5" cy="14" r="1.8"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
 
-        <div class="settings-body hidden" id="settingsBody">
-          <!-- Row 1: backend + navidrome URL -->
-          <div class="settings-row">
-            <input type="text" id="serverUrl"
-              placeholder="Solora Backend (leave blank if local)" />
-            <input type="text" id="navidromeUrlInput"
-              placeholder="Navidrome URL (e.g. http://192.168.1.10:4533) — NOT a file path" />
-          </div>
-          <!-- Row 2: music dir -->
-          <div class="settings-row">
-            <input type="text" id="navidromeDirInput"
-              placeholder="Music Directory (e.g. \\server\Music or /music)" />
-          </div>
-          <!-- Row 3: credentials + test -->
-          <div class="settings-row settings-auth-row">
-            <input type="text" id="navidromeUserInput"
-              placeholder="Navidrome Username" autocomplete="off" />
-            <input type="password" id="navidromePassInput"
-              placeholder="Password" autocomplete="off" />
-            <button type="button" id="testNavidromeBtn" class="btn-test-nav">Test</button>
-          </div>
-          <div id="navidromeStatus" class="navidrome-status hidden"></div>
+    <div class="rail-foot">
+      <div class="rail-stat" id="railNavidrome"><i class="stat-dot"></i><span>Navidrome not set</span></div>
+      <div class="rail-stat" id="railBridge"><i class="stat-dot"></i><span>Bridge off</span></div>
+    </div>
+  </aside>
 
-          <!-- ── Spotify API credentials ── -->
-          <div class="settings-row settings-auth-row">
-            <input type="text" id="spotifyClientIdInput"
-              placeholder="Spotify Client ID" autocomplete="off" />
-            <input type="password" id="spotifyClientSecretInput"
-              placeholder="Spotify Client Secret" autocomplete="off" />
-          </div>
-          <div id="spotifyStatus" class="navidrome-status hidden"></div>
+  <!-- ── Workspace ────────────────────────────────────────── -->
+  <main class="workspace">
 
-          <!-- ── Solora app password ── -->
-          <div class="settings-row settings-auth-row">
-            <input type="password" id="soloraAppPasswordInput"
-              placeholder="Solora app password (SOLORA_PASSWORD)" autocomplete="off" />
-          </div>
+    <!-- ══ Find ══ -->
+    <section class="view" id="view-find">
+      <header class="view-head">
+        <h1>Find</h1>
+        <p class="view-sub">Paste a Spotify link, or search iTunes, Deezer and YouTube — no account needed.</p>
+      </header>
 
-          <!-- ── Stream Bridge ── -->
-          <div class="settings-row">
-            <label class="checkbox-label">
-              <input type="checkbox" id="bridgeEnabledToggle" />
-              <span>Enable Stream Bridge playback</span>
-            </label>
+      <div class="find-grid">
+        <div class="field-block">
+          <label class="field-label" for="urlInput">Spotify link</label>
+          <div class="field-row">
+            <input type="text" id="urlInput" placeholder="https://open.spotify.com/playlist/…" autocomplete="off" spellcheck="false">
+            <button id="inspectBtn" type="button" class="btn btn-primary">Inspect</button>
           </div>
-          <div class="settings-row">
-            <input type="text" id="bridgeUrlInput"
-              placeholder="Public HTTPS bridge URL (e.g. https://stream.example.com)" />
-            <input type="password" id="bridgeTokenInput"
-              placeholder="Bridge token (BRIDGE_TOKEN)" />
+        </div>
+
+        <div class="field-block">
+          <label class="field-label" for="spotifySearchInput">Or search</label>
+          <div class="field-row">
+            <input type="text" id="spotifySearchInput" placeholder="Song, artist or album" autocomplete="off">
+            <select id="searchSourceSelect" class="select" title="Where to search" aria-label="Search source"></select>
+            <button id="spotifySearchBtn" type="button" class="btn">Search</button>
           </div>
-          <div id="bridgeStatus" class="navidrome-status hidden"></div>
+          <span id="spotifySearchStatus" class="search-status"></span>
         </div>
       </div>
 
-      <!-- ── Search ── -->
-      <section class="search-box">
-        <input type="text" id="urlInput"
-          placeholder="Paste Spotify track, album, or playlist URL…"
-          autocomplete="off" />
-        <button id="inspectBtn">Inspect</button>
-      </section>
-
-      <!-- ── Spotify track search ── -->
-      <section class="search-box spotify-search-box">
-        <input type="text" id="spotifySearchInput"
-          placeholder="Search Spotify for a song, artist, or album…"
-          autocomplete="off" />
-        <button id="spotifySearchBtn">Search</button>
-        <span id="spotifySearchStatus" class="search-status"></span>
-      </section>
-
-      <!-- ── Add individual track (shown after inspect) ── -->
       <div id="addTrackRow" class="add-track-row hidden">
-        <input type="text" id="addTrackInput"
-          placeholder="Add a Spotify track URL…"
-          autocomplete="off" />
-        <button id="addTrackBtn" class="btn-add-track">+ Add</button>
+        <input type="text" id="addTrackInput" placeholder="Add one more Spotify track link…" autocomplete="off" spellcheck="false">
+        <button id="addTrackBtn" type="button" class="btn btn-sm">Add track</button>
       </div>
 
-      <!-- ── Collection header ── -->
       <section id="collectionHeader" class="collection-header hidden"></section>
 
-      <!-- ── Selection toolbar ── -->
       <section id="selectionToolbar" class="selection-toolbar hidden">
-        <div class="select-all-box">
-          <input type="checkbox" id="selectAllCheckbox" class="custom-checkbox">
-          <label for="selectAllCheckbox">Select All</label>
-        </div>
+        <label class="check-wrap">
+          <input type="checkbox" id="selectAllCheckbox" class="checkbox">
+          <span>Select all</span>
+        </label>
         <span id="selectedCountBadge" class="selected-count">0 selected</span>
       </section>
 
-      <!-- ── Progress bar ── -->
-      <section id="progressSection" class="progress-section hidden">
-        <div class="progress-info">
-          <span id="progressStatusText">Processing…</span>
-          <button id="cancelBtn" class="btn-cancel" type="button">Cancel</button>
-        </div>
-        <div class="progress-bar-track">
-          <div id="progressBarFill" class="progress-bar-fill"></div>
-        </div>
-      </section>
-
-      <!-- ── Track list ── -->
       <section class="track-stage">
         <div id="trackList" class="track-grid">
-          <div class="placeholder">Paste a Spotify link and click Inspect.</div>
+          <div class="empty-state">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+            <p>Nothing loaded yet</p>
+            <span>Paste a playlist or track link and press Inspect, or search for a song.</span>
+          </div>
         </div>
       </section>
+    </section>
 
-      <!-- ── Activity log ── -->
-      <section class="terminal-drawer">
-        <button id="toggleTerminalBtn" class="terminal-toggle" type="button">
-          <span class="toggle-icon">▸</span> Activity Log
+    <!-- ══ Job ══ -->
+    <section class="view hidden" id="view-job">
+      <header class="view-head">
+        <h1>Job</h1>
+        <p class="view-sub" id="jobSub">Nothing has been started yet. Downloads and syncs show their progress here.</p>
+      </header>
+
+      <section id="progressSection" class="progress-card hidden">
+        <div class="progress-top">
+          <span id="progressStatusText">Processing…</span>
+          <button id="cancelBtn" class="btn btn-sm btn-quiet" type="button">Cancel</button>
+        </div>
+        <div class="progress-track"><div id="progressBarFill" class="progress-fill"></div></div>
+      </section>
+
+      <section class="log-card">
+        <button id="toggleTerminalBtn" class="log-toggle" type="button" aria-expanded="false">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 4l4 4-4 4"/></svg>
+          <span>Activity log</span>
         </button>
-        <div id="terminalBody" class="terminal-body hidden">
+        <div id="terminalBody" class="log-body hidden">
           <pre id="terminalLogs">Ready.</pre>
         </div>
       </section>
-    </main>
+    </section>
 
-    <!-- ── Floating batch action bar ── -->
-    <div id="floatingActionBar" class="floating-action-bar hidden">
-      <div class="floating-content">
-        <div class="floating-status">
-          <span class="status-dot"></span>
-          <span id="floatingSelectedText">0 tracks selected</span>
+    <!-- ══ Library ══ -->
+    <section class="view hidden" id="view-library">
+      <header class="view-head">
+        <h1>Library</h1>
+        <p class="view-sub">Where synced tracks are written, and the Navidrome server that rescans them.</p>
+      </header>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Navidrome</h2>
+          <span id="navidromeStatus" class="status-pill hidden"></span>
         </div>
-        <div class="floating-buttons">
-          <button id="downloadSelectedZipBtn" class="btn-yellow">
-            ⚡ ZIP Download
-          </button>
-          <button id="sendToNavidromeBtn" class="btn-navidrome">
-            🚀 Send to Navidrome
-          </button>
+        <div class="field-block">
+          <label class="field-label" for="navidromeUrlInput">Server URL</label>
+          <input type="text" id="navidromeUrlInput" placeholder="http://192.168.1.10:4533" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-row-2">
+          <div class="field-block">
+            <label class="field-label" for="navidromeUserInput">Username</label>
+            <input type="text" id="navidromeUserInput" placeholder="navidrome user" autocomplete="off">
+          </div>
+          <div class="field-block">
+            <label class="field-label" for="navidromePassInput">Password</label>
+            <input type="password" id="navidromePassInput" placeholder="••••••••" autocomplete="off">
+          </div>
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="navidromeDirInput">Music directory on this machine</label>
+          <input type="text" id="navidromeDirInput" placeholder="/music  or  \\server\Music" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="card-actions">
+          <button type="button" id="testNavidromeBtn" class="btn">Test connection</button>
+          <span class="hint">Checked against Navidrome's Subsonic API before any job runs.</span>
         </div>
       </div>
-    </div>
+    </section>
 
-    <div id="toastNotification" class="toast hidden">
-      <span id="toastMessage" class="toast-message"></span>
-      <button id="toastClose" class="toast-close" type="button" aria-label="Dismiss">&times;</button>
+    <!-- ══ Settings ══ -->
+    <section class="view hidden" id="view-settings">
+      <header class="view-head">
+        <h1>Settings</h1>
+        <p class="view-sub">Optional extras. Everything here can stay empty.</p>
+      </header>
+
+      <div class="card">
+        <div class="card-head"><h2>Stream bridge</h2></div>
+        <label class="check-wrap">
+          <input type="checkbox" id="bridgeEnabledToggle" class="checkbox">
+          <span>Play library tracks in the browser through the read-only bridge</span>
+        </label>
+        <div class="field-row-2">
+          <div class="field-block">
+            <label class="field-label" for="bridgeUrlInput">Public bridge URL</label>
+            <input type="text" id="bridgeUrlInput" placeholder="https://stream.example.com" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="field-block">
+            <label class="field-label" for="bridgeTokenInput">Bridge token</label>
+            <input type="password" id="bridgeTokenInput" placeholder="BRIDGE_TOKEN" autocomplete="off">
+          </div>
+        </div>
+        <span id="bridgeStatus" class="navidrome-status hidden"></span>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Access</h2></div>
+        <div class="field-block">
+          <label class="field-label" for="serverUrl">Solora backend URL — leave empty when running locally</label>
+          <input type="text" id="serverUrl" placeholder="http://localhost:3000" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-block">
+          <label class="field-label" for="soloraAppPasswordInput">App password (SOLORA_PASSWORD)</label>
+          <input type="password" id="soloraAppPasswordInput" placeholder="Leave empty when the server has no password" autocomplete="off">
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Optional Spotify search</h2></div>
+        <p class="card-note">Search already works through iTunes, Deezer and YouTube. Add a Spotify developer app only if you want the Spotify source in the dropdown.</p>
+        <div class="field-row-2">
+          <div class="field-block">
+            <label class="field-label" for="spotifyClientIdInput">Client ID</label>
+            <input type="text" id="spotifyClientIdInput" placeholder="optional" autocomplete="off">
+          </div>
+          <div class="field-block">
+            <label class="field-label" for="spotifyClientSecretInput">Client secret</label>
+            <input type="password" id="spotifyClientSecretInput" placeholder="optional" autocomplete="off">
+          </div>
+        </div>
+        <span id="spotifyStatus" class="navidrome-status hidden"></span>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Server tools</h2></div>
+        <div id="toolsStatus" class="tools-status"></div>
+        <div class="card-actions">
+          <button type="button" id="resetDefaultsBtn" class="btn btn-quiet">Reset saved settings to server defaults</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<!-- ── Batch bar ─────────────────────────────────────────── -->
+<div id="floatingActionBar" class="batch-bar hidden">
+  <div class="batch-inner">
+    <span class="batch-count" id="floatingSelectedText">0 tracks selected</span>
+    <div class="batch-actions">
+      <button id="downloadSelectedZipBtn" class="btn" type="button">Download ZIP</button>
+      <button id="sendToNavidromeBtn" class="btn btn-primary" type="button">Send to Navidrome</button>
     </div>
   </div>
-  <script src="app.js"></script>
+</div>
+
+<div id="toastNotification" class="toast hidden" role="status" aria-live="polite">
+  <span id="toastMessage" class="toast-message"></span>
+  <button id="toastClose" class="toast-close" type="button" aria-label="Dismiss">&times;</button>
+</div>
+
+<script src="app.js"></script>
 </body>
 </html>

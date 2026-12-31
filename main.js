@@ -19,6 +19,76 @@ const __dirname = path.dirname(__filename);
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36';
+
+// ─────────────────────────────────────────────
+// External binary resolution (yt-dlp, ffmpeg, spotdl)
+// Looks on PATH first, then in the usual Windows install locations, so a
+// fresh machine that installed via winget/scoop/pip still works.
+// ─────────────────────────────────────────────
+const TOOL_CACHE = new Map();
+
+function findExecutable(name) {
+  if (TOOL_CACHE.has(name)) return TOOL_CACHE.get(name);
+  const isWin = process.platform === 'win32';
+  const exts = isWin ? ['.exe', '.cmd', '.bat', ''] : [''];
+  const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const extraDirs = isWin
+    ? [
+        path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links'),
+        path.join(process.env.ProgramData || 'C:\\ProgramData', 'chocolatey', 'bin'),
+        path.join(process.env.USERPROFILE || '', 'scoop', 'shims'),
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python313', 'Scripts'),
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python312', 'Scripts'),
+        path.join(process.env.LOCALAPPDATA || '', 'Programs', 'Python', 'Python311', 'Scripts'),
+      ]
+    : ['/usr/local/bin', '/opt/homebrew/bin', '/usr/bin'];
+
+  let found = '';
+  outer: for (const dir of [...dirs, ...extraDirs]) {
+    if (!dir) continue;
+    for (const ext of exts) {
+      const candidate = path.join(dir, name + ext);
+      try {
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) { found = candidate; break outer; }
+      } catch (_) { /* ignore unreadable dirs */ }
+    }
+  }
+
+  // winget installs into LOCALAPPDATA\Microsoft\WinGet\Packages\<pkg>\...\bin
+  // (and adds that path to the user PATH, which only a fresh process sees).
+  if (!found && isWin) {
+    const pkgRoot = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Packages');
+    found = searchDirForFile(pkgRoot, [name + '.exe', name + '.cmd', name], 4);
+  }
+
+  TOOL_CACHE.set(name, found);
+  return found;
+}
+
+function searchDirForFile(root, targets, maxDepth) {
+  const targetSet = new Set(targets.map(t => t.toLowerCase()));
+  const walk = (dir, depth) => {
+    if (depth < 0) return '';
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (_) { return ''; }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isFile() && targetSet.has(entry.name.toLowerCase())) return full;
+      if (entry.isDirectory()) {
+        const nested = walk(full, depth - 1);
+        if (nested) return nested;
+      }
+    }
+    return '';
+  };
+  return walk(root, maxDepth);
+}
+
+// Returns the resolved path, or the bare name so spawn() surfaces a clear error.
+function toolBin(name) {
+  return findExecutable(name) || name;
+}
 
 // Navidrome Configuration (Optional server fallback default)
 const NAVIDROME_DIR = process.env.NAVIDROME_DIR
@@ -108,15 +178,48 @@ function appPasswordFromReq(req) {
 }
 
 function requireAppPassword(req, res, next) {
-  if (!APP_PASSWORD) {
-    return res.status(500).json({ error: 'SOLORA_PASSWORD is not configured on this server.' });
-  }
+  // No SOLORA_PASSWORD configured => run in open (local) mode instead of
+  // breaking every request with a 500.
+  if (!APP_PASSWORD) return next();
   const provided = appPasswordFromReq(req);
   if (!provided || !equalConstantTime(provided, APP_PASSWORD)) {
     return res.status(401).json({ error: 'Authentication required.' });
   }
   next();
 }
+
+// ─────────────────────────────────────────────
+// Public runtime config (NO secrets) — lets the UI auto-fill obvious
+// defaults (Navidrome URL/user, music dir, bridge state, search sources,
+// missing tools) while the user can still override anything in Settings.
+// Mounted before the password gate so the UI can know whether auth is needed.
+// ─────────────────────────────────────────────
+app.get('/api/config', (_req, res) => {
+  res.json({
+    authRequired: !!APP_PASSWORD,
+    port: PORT,
+    navidrome: {
+      url: NAVIDROME_URL,
+      user: NAVIDROME_USER,
+      dir: NAVIDROME_DIR,
+      hasPassword: !!NAVIDROME_PASSWORD,
+    },
+    bridge: {
+      enabled: BRIDGE_ENABLED,
+      hasToken: !!BRIDGE_TOKEN,
+      maxConcurrent: BRIDGE_MAX_CONCURRENT,
+    },
+    search: {
+      defaultSource: SEARCH_PROVIDER,
+      sources: availableSearchSources(),
+    },
+    tools: {
+      ytdlp: { available: !!findExecutable('yt-dlp'), path: findExecutable('yt-dlp') },
+      ffmpeg: { available: !!findExecutable('ffmpeg'), path: findExecutable('ffmpeg') },
+      spotdl: { available: !!findExecutable('spotdl') },
+    },
+  });
+});
 
 // Gate every /api and /bridge route before route-specific checks (e.g. BRIDGE_TOKEN).
 app.use('/api', requireAppPassword);
@@ -671,7 +774,7 @@ function downloadWithSpotdl(trackInfo, targetDir, activeProcesses) {
       '--log-level', 'ERROR',
     ];
 
-    const proc = spawn('spotdl', args);
+    const proc = spawn(toolBin('spotdl'), args);
     if (activeProcesses) activeProcesses.push(proc);
 
     let stderr = '';
@@ -752,9 +855,12 @@ function downloadTrackWithYtDlp(trackInfo, targetDir, activeProcesses, onProgres
 
     // Detect podcast episodes by spotifyUrl or explicit flag
     const isEpisode = !!(trackInfo.isEpisode || (trackInfo.spotifyUrl || '').includes('/episode/'));
-    const searchQuery = isEpisode
+    // If the track came from a YouTube search result, download that exact
+    // video instead of searching once more (faster + no wrong matches).
+    const directUrl = trackInfo.youtubeUrl || '';
+    const searchQuery = directUrl || (isEpisode
       ? `ytsearch1:${cleanTitle} ${cleanArtist}`
-      : `ytsearch1:${cleanTitle} ${cleanArtist} audio`;
+      : `ytsearch1:${cleanTitle} ${cleanArtist} audio`);
 
     // Use native path separators — yt-dlp handles them fine on Windows
     const outputTemplate = path.join(targetDir, `${baseName}.%(ext)s`);
@@ -773,12 +879,16 @@ function downloadTrackWithYtDlp(trackInfo, targetDir, activeProcesses, onProgres
       '--newline',
       '--socket-timeout', '30',
       ...(hasCookies ? ['--cookies', cookiesPath] : []),
+      ...(findExecutable('ffmpeg') ? ['--ffmpeg-location', path.dirname(findExecutable('ffmpeg'))] : []),
       '-o', outputTemplate,
       searchQuery
     ];
 
     console.log(`[yt-dlp] Searching: ${searchQuery}`);
-    const proc = spawn('yt-dlp', args);
+    if (!findExecutable('yt-dlp')) {
+      return reject(new Error('yt-dlp is not installed. Install it and restart Solora (e.g. winget install yt-dlp, or pip install -U yt-dlp).'));
+    }
+    const proc = spawn(toolBin('yt-dlp'), args);
     if (activeProcesses) activeProcesses.push(proc);
 
     let stderr = '';
@@ -940,7 +1050,7 @@ function setupSSE(res) {
 // GET /api/download-track-sse?title=...&artist=...
 // ─────────────────────────────────────────────
 app.get('/api/download-track-sse', (req, res) => {
-  const { title, artist, subtitle, album, year, coverArt, spotifyUrl } = req.query;
+  const { title, artist, subtitle, album, year, coverArt, spotifyUrl, youtubeUrl } = req.query;
   if (!title) return res.status(400).send('Title required');
 
   const { send, isClosed } = setupSSE(res);
@@ -955,7 +1065,7 @@ app.get('/api/download-track-sse', (req, res) => {
   send('status', `Searching for "${title}" by ${artist || 'unknown'}...`);
   console.log(`[Solora] Individual download: ${title} - ${artist}`);
 
-  const trackInfo = { title, artist: artist || '', subtitle, album, year, coverArt, spotifyUrl };
+  const trackInfo = { title, artist: artist || '', subtitle, album, year, coverArt, spotifyUrl, youtubeUrl };
 
   downloadTrackWithYtDlp(trackInfo, jobTempDir, activeProcesses, (pct) => {
     if (!isClosed()) send('progress', { pct: Math.round(pct * 0.85) }); // scale to 85% for tagging step
@@ -994,7 +1104,7 @@ app.get('/api/download-track-sse', (req, res) => {
 // (Blocking endpoint — browser triggers this after SSE confirms done)
 // ─────────────────────────────────────────────
 app.get('/api/download-track', (req, res) => {
-  const { title, artist, subtitle, album, year, coverArt, spotifyUrl } = req.query;
+  const { title, artist, subtitle, album, year, coverArt, spotifyUrl, youtubeUrl } = req.query;
   if (!title) return res.status(400).send('Track title is required.');
 
   const jobTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'solora-job-'));
@@ -1006,7 +1116,7 @@ app.get('/api/download-track', (req, res) => {
     activeProcesses.forEach(p => { try { p.kill('SIGKILL'); } catch (_) {} });
   });
 
-  downloadTrackWithYtDlp({ title, artist: artist || '', subtitle, album, year, coverArt, spotifyUrl }, jobTempDir, activeProcesses)
+  downloadTrackWithYtDlp({ title, artist: artist || '', subtitle, album, year, coverArt, spotifyUrl, youtubeUrl }, jobTempDir, activeProcesses)
     .then(({ mp3Path, usedSpotdl }) => {
       // Helper guarantees mp3Path exists on resolve
       if (!mp3Path || !fs.existsSync(mp3Path)) {
@@ -1271,25 +1381,36 @@ app.post('/api/send-to-navidrome', async (req, res) => {
 });
 
 // ─────────────────────────────────────────────
-// Spotify Web API — Client Credentials (server-side only)
-// Search tracks without exposing SPOTIFY_CLIENT_ID/SECRET to the browser.
+// Search — works WITHOUT any Spotify account / subscription.
+//
+// Providers (in order of preference):
+//   itunes  : Apple iTunes Search API — no key, no login, no rate limit issues
+//   deezer  : Deezer public API — no key, no login
+//   youtube : yt-dlp ytsearch — no key, and it is the exact source we download from
+//   spotify : OPTIONAL — only used when SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET exist
+//
+// Every provider is normalised to the same track shape used by the downloader:
+//   { id, title, artist, album, year, durationMs, coverArt, externalUrl, source }
 // ─────────────────────────────────────────────
 const SPOTIFY_CLIENT_ID = process.env.SPOTIFY_CLIENT_ID || '';
 const SPOTIFY_CLIENT_SECRET = process.env.SPOTIFY_CLIENT_SECRET || '';
+const SEARCH_PROVIDER = (process.env.SEARCH_PROVIDER || 'auto').toLowerCase();
 
 let spotifyAccessToken = '';
 let spotifyTokenExpiresAt = 0;
-let spotifyCachedCreds = '';
+
+function spotifyCredsAvailable() {
+  return !!(SPOTIFY_CLIENT_ID && SPOTIFY_CLIENT_SECRET);
+}
 
 async function getSpotifyAccessToken(clientId, clientSecret) {
   const now = Date.now();
   const id = clientId || SPOTIFY_CLIENT_ID || '';
   const secret = clientSecret || SPOTIFY_CLIENT_SECRET || '';
-  const credsKey = `${id}:${secret}`;
-  if (spotifyAccessToken && now < spotifyTokenExpiresAt - 60_000 && spotifyCachedCreds === credsKey) return spotifyAccessToken;
   if (!id || !secret) {
-    throw new Error('Spotify Client ID/Secret not configured on the server. Add them in Settings (or set SPOTIFY_CLIENT_ID / SPOTIFY_CLIENT_SECRET).');
+    throw new Error('Spotify search is optional and needs a Client ID + Secret. Use iTunes, Deezer or YouTube instead.');
   }
+  if (spotifyAccessToken && now < spotifyTokenExpiresAt - 60_000) return spotifyAccessToken;
 
   const auth = Buffer.from(`${id}:${secret}`).toString('base64');
   const response = await fetch('https://accounts.spotify.com/api/token', {
@@ -1310,18 +1431,133 @@ async function getSpotifyAccessToken(clientId, clientSecret) {
   const data = await response.json();
   spotifyAccessToken = data.access_token || '';
   spotifyTokenExpiresAt = now + (data.expires_in || 3600) * 1000;
-  spotifyCachedCreds = credsKey;
   return spotifyAccessToken;
 }
 
+// ── Provider: iTunes (Apple Music catalogue, no credentials) ──
+async function searchItunes(query, limit) {
+  const url = `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&media=music&entity=song&limit=${limit}`;
+  const response = await fetch(url, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`iTunes returned ${response.status}`);
+  const data = await response.json();
+
+  return (data.results || [])
+    .filter(r => r && (r.trackName || r.collectionName))
+    .map(r => ({
+      id: `itunes-${r.trackId || r.previewUrl}`,
+      title: r.trackName || 'Unknown Title',
+      artist: r.artistName || 'Unknown Artist',
+      album: r.collectionName || '',
+      year: (r.releaseDate || '').substring(0, 4),
+      durationMs: r.trackTimeMillis || 0,
+      // 100x100bb → 600x600bb gives crisp album art
+      coverArt: (r.artworkUrl100 || '').replace(/\/100x100bb\./, '/600x600bb.'),
+      externalUrl: r.trackViewUrl || '',
+      source: 'itunes',
+    }));
+}
+
+// ── Provider: Deezer (no credentials) ──
+async function searchDeezer(query, limit) {
+  const url = `https://api.deezer.com/search?q=${encodeURIComponent(query)}&limit=${limit}`;
+  const response = await fetch(url, {
+    headers: { 'User-Agent': BROWSER_UA, Accept: 'application/json' },
+    signal: AbortSignal.timeout(15000),
+  });
+  if (!response.ok) throw new Error(`Deezer returned ${response.status}`);
+  const data = await response.json();
+  if (data?.error) throw new Error(`Deezer error: ${data.error.message || 'unknown'}`);
+
+  return (data.data || []).map(r => ({
+    id: `deezer-${r.id}`,
+    title: r.title || 'Unknown Title',
+    artist: r.artist?.name || 'Unknown Artist',
+    album: r.album?.title || '',
+    year: '',
+    durationMs: (r.duration || 0) * 1000,
+    coverArt: r.album?.cover_xl || r.album?.cover_big || r.album?.cover_medium || '',
+    externalUrl: r.link || '',
+    source: 'deezer',
+  }));
+}
+
+// ── Provider: YouTube via yt-dlp (no credentials, matches the download source) ──
+function runProcessJson(bin, args, timeoutMs = 30_000) {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let proc;
+    try {
+      proc = spawn(bin, args);
+    } catch (err) {
+      return reject(err);
+    }
+    const timer = setTimeout(() => { try { proc.kill('SIGKILL'); } catch (_) {} }, timeoutMs);
+    proc.stdout.on('data', d => { stdout += d.toString(); });
+    proc.stderr.on('data', d => { stderr += d.toString(); });
+    proc.on('error', err => { clearTimeout(timer); reject(err); });
+    proc.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) return reject(new Error(stderr.slice(-200).trim() || `${bin} exited ${code}`));
+      try { resolve(JSON.parse(stdout)); }
+      catch (_) { reject(new Error('yt-dlp returned unparseable output')); }
+    });
+  });
+}
+
+async function searchYouTube(query, limit) {
+  const bin = findExecutable('yt-dlp');
+  if (!bin) throw new Error('yt-dlp is not installed, so YouTube search is unavailable.');
+  const n = Math.max(1, Math.min(limit, 25));
+  const json = await runProcessJson(bin, [
+    '--dump-single-json',
+    '--flat-playlist',
+    '--no-warnings',
+    '--skip-download',
+    `ytsearch${n}:${query}`,
+  ], 40_000);
+
+  const entries = json?.entries || [];
+  return entries
+    .filter(e => e && e.id)
+    .map(e => {
+      const title = e.title || 'Unknown Title';
+      // YouTube titles are usually "Artist - Song (Official Video)"
+      let artist = e.channel || e.uploader || '';
+      let cleanTitle = title;
+      const dash = title.match(/^(.*?)\s[-–—]\s(.*)$/);
+      if (dash) {
+        artist = dash[1].trim();
+        cleanTitle = dash[2].trim();
+      }
+      cleanTitle = cleanTitle.replace(/\((?:official\s*)?(?:music\s*)?(?:video|audio|lyrics?|hd|hq)\)/gi, '').trim() || title;
+      return {
+        id: `yt-${e.id}`,
+        title: cleanTitle,
+        artist: artist || 'Unknown Artist',
+        album: '',
+        year: '',
+        durationMs: (e.duration || 0) * 1000,
+        coverArt: e.thumbnails?.length ? e.thumbnails[e.thumbnails.length - 1].url : `https://i.ytimg.com/vi/${e.id}/hqdefault.jpg`,
+        externalUrl: `https://www.youtube.com/watch?v=${e.id}`,
+        // Used by the downloader to grab this exact video instead of re-searching
+        youtubeUrl: `https://www.youtube.com/watch?v=${e.id}`,
+        source: 'youtube',
+      };
+    });
+}
+
+// ── Provider: Spotify (optional, needs developer credentials) ──
 function normalizeSpotifyTrack(track) {
   const album = track.album || {};
   const images = Array.isArray(album.images) ? album.images : [];
   const coverArt = images.length ? upgradeSpotifyCoverUrl(images[0].url || '') : '';
-  const releaseDate = album.release_date || '';
-  const year = releaseDate ? releaseDate.substring(0, 4) : '';
+  const year = (album.release_date || '').substring(0, 4);
   return {
-    id: track.id,
+    id: `spotify-${track.id}`,
     title: track.name || 'Unknown Title',
     artist: ((track.artists || []).map(a => a.name).filter(Boolean).join(', ')) || 'Unknown Artist',
     album: album.name || '',
@@ -1329,10 +1565,63 @@ function normalizeSpotifyTrack(track) {
     durationMs: track.duration_ms || 0,
     coverArt,
     spotifyUrl: track.external_urls?.spotify || `https://open.spotify.com/track/${track.id}`,
+    externalUrl: track.external_urls?.spotify || '',
+    source: 'spotify',
   };
 }
 
-// GET /api/search?q=...&limit=...
+async function searchSpotifyApi(query, limit, clientId, clientSecret) {
+  const token = await getSpotifyAccessToken(clientId, clientSecret);
+  const response = await fetch(
+    `https://api.spotify.com/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(query)}`,
+    { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) }
+  );
+  if (!response.ok) {
+    const text = await response.text().catch(() => '');
+    throw new Error(`Spotify search failed (${response.status})${text ? ': ' + text.slice(0, 200) : ''}`);
+  }
+  const data = await response.json();
+  return ((data.tracks || {}).items || []).map(normalizeSpotifyTrack);
+}
+
+// ── Source registry ──
+function availableSearchSources() {
+  const sources = [
+    { id: 'itunes', label: 'iTunes / Apple Music', requiresAuth: false },
+    { id: 'deezer', label: 'Deezer', requiresAuth: false },
+  ];
+  if (findExecutable('yt-dlp')) {
+    sources.push({ id: 'youtube', label: 'YouTube (yt-dlp)', requiresAuth: false });
+  }
+  if (spotifyCredsAvailable()) {
+    sources.push({ id: 'spotify', label: 'Spotify (dev credentials)', requiresAuth: true });
+  }
+  return sources;
+}
+
+async function searchWithProvider(name, query, limit, clientId, clientSecret) {
+  switch (name) {
+    case 'itunes':  return searchItunes(query, limit);
+    case 'deezer':  return searchDeezer(query, limit);
+    case 'youtube': return searchYouTube(query, limit);
+    case 'spotify': return searchSpotifyApi(query, limit, clientId, clientSecret);
+    default: throw new Error(`Unknown search source "${name}".`);
+  }
+}
+
+function dedupeSearchResults(list) {
+  const seen = new Set();
+  const out = [];
+  for (const t of list) {
+    const key = `${(t.title || '').toLowerCase().trim()}|${(t.artist || '').toLowerCase().trim()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(t);
+  }
+  return out;
+}
+
+// GET /api/search?q=...&limit=...&source=auto|itunes|deezer|youtube|spotify
 app.get('/api/search', async (req, res) => {
   const query = (req.query.q || '').trim();
   if (!query) return res.status(400).json({ error: 'Please provide a search query.' });
@@ -1341,35 +1630,60 @@ app.get('/api/search', async (req, res) => {
   if (!Number.isFinite(limit) || limit < 1) limit = 15;
   if (limit > 50) limit = 50;
 
-  try {
-    const clientId = req.headers['x-spotify-client-id'] || '';
-    const clientSecret = req.headers['x-spotify-client-secret'] || '';
-    const token = await getSpotifyAccessToken(clientId, clientSecret);
-    const response = await fetch(
-      `https://api.spotify.com/v1/search?type=track&limit=${limit}&q=${encodeURIComponent(query)}`,
-      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) }
-    );
+  const requested = (req.query.source || SEARCH_PROVIDER || 'auto').toLowerCase();
+  const clientId = req.headers['x-spotify-client-id'] || '';
+  const clientSecret = req.headers['x-spotify-client-secret'] || '';
 
-    if (!response.ok) {
-      const text = await response.text().catch(() => '');
-      return res.status(response.status).json({ error: `Spotify search failed (${response.status})${text ? ': ' + text.slice(0, 200) : ''}` });
+  try {
+    // Explicit source chosen by the user
+    if (requested !== 'auto') {
+      const tracks = await searchWithProvider(requested, query, limit, clientId, clientSecret);
+      return res.json({ query, source: requested, total: tracks.length, tracks: tracks.slice(0, limit) });
     }
 
-    const data = await response.json();
-    const items = (data.tracks || {}).items || [];
-    return res.json({
-      query,
-      total: (data.tracks || {}).total || 0,
-      tracks: items.map(normalizeSpotifyTrack),
-    });
+    // Auto — credential-free providers first, merged and de-duplicated
+    const errors = [];
+    let merged = [];
+    for (const name of ['itunes', 'deezer']) {
+      try {
+        const found = await searchWithProvider(name, query, limit, clientId, clientSecret);
+        merged = dedupeSearchResults([...merged, ...found]);
+        if (merged.length >= limit) break;
+      } catch (err) {
+        errors.push(`${name}: ${err.message}`);
+      }
+    }
+
+    // Last resort: YouTube (slower, but always works when yt-dlp is installed)
+    if (merged.length === 0 && findExecutable('yt-dlp')) {
+      try {
+        merged = dedupeSearchResults(await searchYouTube(query, limit));
+      } catch (err) {
+        errors.push(`youtube: ${err.message}`);
+      }
+    }
+
+    if (merged.length === 0) {
+      return res.status(502).json({ error: `No search source returned results. ${errors.join(' | ')}` });
+    }
+
+    return res.json({ query, source: 'auto', total: merged.length, tracks: merged.slice(0, limit), warnings: errors });
   } catch (err) {
-    console.error('[Solora] Spotify search error:', err);
-    return res.status(500).json({ error: err.message || 'Spotify search failed.' });
+    console.error('[Solora] Search error:', err);
+    return res.status(500).json({ error: err.message || 'Search failed.' });
   }
 });
 
 app.listen(PORT, () => {
   console.log(`☀️  Solora running at http://localhost:${PORT}`);
+  if (!APP_PASSWORD) console.log('🔓 SOLORA_PASSWORD not set — running in open (local) mode. Set it before exposing Solora publicly.');
+  else console.log('🔒 App password protection enabled.');
+  console.log(`🔎 Search sources: ${availableSearchSources().map(s => s.id).join(', ')}`);
+  for (const [label, bin] of [['yt-dlp', 'yt-dlp'], ['ffmpeg', 'ffmpeg']]) {
+    const found = findExecutable(bin);
+    if (found) console.log(`✅ ${label}: ${found}`);
+    else console.warn(`⚠️  ${label} not found — downloads will fail. Install it (e.g. winget install ${label}) and restart Solora.`);
+  }
   if (NAVIDROME_DIR) console.log(`📁 Navidrome default dir: ${NAVIDROME_DIR}`);
   if (BRIDGE_PORT) console.log(`🌉 Bridge separate port configured: ${BRIDGE_PORT} (mount bridge routes under that server)`);
   else if (BRIDGE_ENABLED) console.log(`🌉 Stream bridge enabled on main app (GET /bridge/* — token required)`);

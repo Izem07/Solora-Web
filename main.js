@@ -2000,6 +2000,12 @@ async function catalogueSearch(query, limit) {
 function subsonicRoutes(prefix) {
   const app2 = express.Router();
 
+  // Some clients append /rest themselves; accept both forms.
+  app2.use((req, _res, next) => {
+    if (req.url.startsWith('/rest/')) req.url = req.url.slice(5);
+    next();
+  });
+
   app2.use((req, res, next) => {
     if (!subsonicAuthed(req)) return res.status(401).json(subsonicFail(40, 'Wrong username or password.'));
     next();

@@ -2006,6 +2006,6 @@ testBridgeBtn?.addEventListener('click', async () => {
 (function showSubsonicInfo() {
   const urlInput = document.getElementById('subsonicUrlInput');
   const credsInput = document.getElementById('subsonicCredsInput');
-  if (urlInput) urlInput.value = `${window.location.origin}/rest`;
+  if (urlInput) urlInput.value = window.location.origin;
   if (credsInput) credsInput.value = 'any username and password';
 })();

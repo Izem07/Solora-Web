@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap">
-  <link rel="stylesheet" href="style.css?v=2026123119">
+  <link rel="stylesheet" href="style.css?v=2027010102">
 </head>
 <body>
 <div class="app">
@@ -160,6 +160,18 @@
           <h2>Files in your music folder</h2>
           <button type="button" id="refreshLibraryBtn" class="btn btn-quiet btn-sm">Refresh</button>
         </div>
+
+        <div class="library-toolbar">
+          <div class="library-search">
+            <svg class="library-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle><path d="M20 20l-3.5-3.5"></path>
+            </svg>
+            <input type="search" id="librarySearchInput" placeholder="Search title, artist, album or file…" autocomplete="off" spellcheck="false" aria-label="Search library files">
+            <button type="button" id="librarySearchClear" class="library-search-clear hidden" aria-label="Clear search">&times;</button>
+          </div>
+          <span id="libraryCount" class="library-count"></span>
+        </div>
+
         <div id="libraryList" class="library-list">
           <p class="hint">Set the music folder above, then open this list to fix a song's tags.</p>
         </div>
@@ -257,12 +269,15 @@
       <div id="playerTitle" class="player-title">—</div>
       <div id="playerSub" class="player-sub">Preview</div>
     </div>
-    <div class="player-modes" role="group" aria-label="How much to play">
+    <div class="player-modes" id="playerModes" role="group" aria-label="How much to play">
       <button id="playerMode30" class="mode-btn" type="button" title="Play the 30 second preview">30s</button>
       <button id="playerModeFull" class="mode-btn" type="button" title="Play the whole song">Full</button>
     </div>
     <button id="playerToggle" class="player-toggle" type="button" aria-label="Play">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5 15 10l-8 5.5z" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <button id="playerClose" class="player-close" type="button" aria-label="Close player" title="Close player">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg>
     </button>
     <div class="player-track"><div id="playerFill"></div></div>
   </div>
@@ -313,14 +328,43 @@
     </div>
   </div>
 
+  <p class="match-note" id="matchNote"></p>
   <div id="tagSuggest" class="tag-suggest hidden"></div>
 
   <div class="sheet-actions">
-    <button type="button" id="tagAutofill" class="btn btn-quiet">Look up from the web</button>
+    <button type="button" id="tagAutofill" class="btn btn-quiet">Find the right match</button>
     <button type="button" id="tagSave" class="btn btn-primary">Save</button>
   </div>
 </dialog>
 
-<script src="app.js?v=2026123119"></script>
+<dialog id="coverDialog" class="sheet">
+  <h3>Find a cover</h3>
+  <p class="sheet-note" id="coverDialogFile"></p>
+
+  <div class="cover-search-row">
+    <input type="text" id="coverQueryInput" placeholder="Song or artist…" autocomplete="off" aria-label="Cover search query">
+    <button type="button" id="coverSearchBtn" class="btn btn-sm">Search</button>
+  </div>
+
+  <div id="coverResults" class="cover-grid">
+    <p class="hint">Search to see cover art options.</p>
+  </div>
+
+  <div class="sheet-actions">
+    <button type="button" id="coverCloseBtn" class="btn btn-quiet">Close</button>
+  </div>
+</dialog>
+
+<dialog id="deleteDialog" class="sheet sheet-sm">
+  <h3>Delete this file?</h3>
+  <p class="sheet-note" id="deleteDialogFile"></p>
+  <p class="sheet-note">It is removed from your music folder for good — this cannot be undone.</p>
+  <div class="sheet-actions">
+    <button type="button" id="deleteCancelBtn" class="btn btn-quiet">Keep it</button>
+    <button type="button" id="deleteConfirmBtn" class="btn btn-danger">Delete</button>
+  </div>
+</dialog>
+
+<script src="app.js?v=2027010102"></script>
 </body>
 </html>

@@ -1671,8 +1671,10 @@ const playerTitle  = document.getElementById('playerTitle');
 const playerSub    = document.getElementById('playerSub');
 const playerFill   = document.getElementById('playerFill');
 const playerToggle = document.getElementById('playerToggle');
+const playerClose = document.getElementById('playerClose');
 const playerMode30 = document.getElementById('playerMode30');
 const playerModeFull = document.getElementById('playerModeFull');
+const playerModes = document.getElementById('playerModes');
 
 let playerTrack = null;
 let playerMode = '30';
@@ -1702,12 +1704,18 @@ function paintPlayer() {
       ? '30 second preview'
       : 'Full song · streamed live';
   }
+  const has30 = canPreview30(playerTrack);
+  const hasFull = canPlayFull(playerTrack);
+  if (playerModes) {
+    // No choice to make when only one mode exists — hide the switch, not the bar
+    playerModes.classList.toggle('hidden', !(has30 && hasFull));
+  }
   if (playerMode30) {
-    playerMode30.disabled = !canPreview30(playerTrack);
+    playerMode30.disabled = !has30;
     playerMode30.setAttribute('aria-pressed', playerMode === '30' ? 'true' : 'false');
   }
   if (playerModeFull) {
-    playerModeFull.disabled = !canPlayFull(playerTrack);
+    playerModeFull.disabled = !hasFull;
     playerModeFull.setAttribute('aria-pressed', playerMode === 'full' ? 'true' : 'false');
   }
   if (playerToggle) {
@@ -1765,6 +1773,23 @@ function showPlayerError(err) {
   if (playerSub) playerSub.textContent = 'Could not play this one';
 }
 
+// Stop the audio and take the bar away — it must always be possible to get
+// rid of it, whatever state the stream was in.
+function stopPlayer() {
+  try {
+    previewAudio.pause();
+    previewAudio.removeAttribute('src');
+    previewAudio.load();
+  } catch (_) { /* nothing playing */ }
+  clearTimeout(playerLoadingTimer);
+  playerTrack = null;
+  if (playerFill) playerFill.style.width = '0%';
+  document.querySelectorAll('.btn-play-action.playing').forEach(b => b.classList.remove('playing'));
+  paintPlayer();
+}
+
+playerClose?.addEventListener('click', stopPlayer);
+
 previewAudio.addEventListener('timeupdate', () => {
   if (!playerFill) return;
   if (previewAudio.duration && isFinite(previewAudio.duration)) {
@@ -1804,6 +1829,19 @@ playerModeFull?.addEventListener('click', () => {
 // ─────────────────────────────────────────────────
 const libraryList   = document.getElementById('libraryList');
 const refreshLibraryBtn = document.getElementById('refreshLibraryBtn');
+const librarySearchInput = document.getElementById('librarySearchInput');
+const librarySearchClear = document.getElementById('librarySearchClear');
+const libraryCount = document.getElementById('libraryCount');
+const coverDialog   = document.getElementById('coverDialog');
+const coverDialogFile = document.getElementById('coverDialogFile');
+const coverQueryInput = document.getElementById('coverQueryInput');
+const coverSearchBtn = document.getElementById('coverSearchBtn');
+const coverResults  = document.getElementById('coverResults');
+const coverCloseBtn = document.getElementById('coverCloseBtn');
+const deleteDialog  = document.getElementById('deleteDialog');
+const deleteDialogFile = document.getElementById('deleteDialogFile');
+const deleteConfirmBtn = document.getElementById('deleteConfirmBtn');
+const deleteCancelBtn = document.getElementById('deleteCancelBtn');
 const tagDialog     = document.getElementById('tagDialog');
 const tagTitle      = document.getElementById('tagTitle');
 const tagArtist     = document.getElementById('tagArtist');
@@ -1813,9 +1851,14 @@ const tagDialogFile = document.getElementById('tagDialogFile');
 const tagAutofill   = document.getElementById('tagAutofill');
 const tagSave       = document.getElementById('tagSave');
 const tagSuggest    = document.getElementById('tagSuggest');
+const matchNote     = document.getElementById('matchNote');
 
 let libraryFiles = [];
 let editingFile = null;
+let libraryQuery = '';
+let librarySort = 'recent';
+let deletingFile = null;
+let coveringFile = null;
 
 function libraryDir() {
   return (navidromeDirInput?.value || localStorage.getItem('solora_navidrome_dir') || '').trim();
@@ -1827,11 +1870,192 @@ function formatBytes(n) {
   return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
 }
 
-async function loadLibraryFiles() {
+// Escapes text and wraps the search terms in <mark> so hits are obvious
+function highlightText(text, tokens) {
+  const safe = String(text ?? '');
+  if (!tokens.length) return escapeHtml(safe);
+  const lower = safe.toLowerCase();
+  const ranges = [];
+  tokens.forEach(tok => {
+    if (!tok) return;
+    let from = 0;
+    while (from <= lower.length) {
+      const at = lower.indexOf(tok, from);
+      if (at === -1) break;
+      ranges.push([at, at + tok.length]);
+      from = at + tok.length;
+    }
+  });
+  if (!ranges.length) return escapeHtml(safe);
+  ranges.sort((a, b) => a[0] - b[0]);
+  const merged = [ranges[0]];
+  for (let i = 1; i < ranges.length; i++) {
+    const last = merged[merged.length - 1];
+    if (ranges[i][0] <= last[1]) last[1] = Math.max(last[1], ranges[i][1]);
+    else merged.push(ranges[i]);
+  }
+  let out = '';
+  let cursor = 0;
+  merged.forEach(([a, b]) => {
+    out += escapeHtml(safe.slice(cursor, a));
+    out += `<mark>${escapeHtml(safe.slice(a, b))}</mark>`;
+    cursor = b;
+  });
+  out += escapeHtml(safe.slice(cursor));
+  return out;
+}
+
+function libraryTokens() {
+  return libraryQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function filterLibraryFiles() {
+  const tokens = libraryTokens();
+  let rows = libraryFiles;
+  if (tokens.length) {
+    rows = rows.filter(file => {
+      const t = file.tags || {};
+      const hay = [file.name, t.title, t.artist, t.album, t.year].filter(Boolean).join(' ').toLowerCase();
+      return tokens.every(tok => hay.includes(tok));
+    });
+  }
+  const sorted = [...rows];
+  if (librarySort === 'title') {
+    sorted.sort((a, b) => (a.tags?.title || a.name).localeCompare(b.tags?.title || b.name, undefined, { sensitivity: 'base' }));
+  } else if (librarySort === 'size') {
+    sorted.sort((a, b) => (b.size || 0) - (a.size || 0));
+  } else {
+    sorted.sort((a, b) => (b.modifiedAt || 0) - (a.modifiedAt || 0));
+  }
+  return sorted;
+}
+
+function updateLibraryCount(shown) {
+  if (!libraryCount) return;
+  if (!libraryFiles.length) { libraryCount.textContent = ''; return; }
+  const unit = libraryFiles.length === 1 ? 'file' : 'files';
+  libraryCount.textContent = shown === libraryFiles.length
+    ? `${libraryFiles.length} ${unit}`
+    : `${shown} of ${libraryFiles.length}`;
+}
+
+function artUrl(file) {
+  const dir = libraryDir();
+  return `${getBaseUrl() || ''}/api/library/art?dir=${encodeURIComponent(dir)}&name=${encodeURIComponent(file.name)}&v=${Math.round(file.modifiedAt || 0)}`;
+}
+
+const LIBRARY_PAGE = 120;
+let libraryRenderLimit = LIBRARY_PAGE;
+
+function renderLibrary() {
+  if (!libraryList) return;
+  const tokens = libraryTokens();
+  const rows = filterLibraryFiles();
+  updateLibraryCount(rows.length);
+
+  if (!libraryFiles.length) {
+    libraryList.innerHTML = '<p class="hint library-empty">No audio files in that folder yet.</p>';
+    return;
+  }
+  if (!rows.length) {
+    libraryList.innerHTML = `<p class="hint library-empty">Nothing matches “${escapeHtml(libraryQuery.trim())}”.</p>`;
+    return;
+  }
+
+  libraryList.innerHTML = '';
+  const visible = rows.slice(0, libraryRenderLimit);
+  visible.forEach(file => {
+    const row = document.createElement('div');
+    row.className = 'library-row';
+    const t = file.tags || {};
+
+    const thumb = document.createElement(t.hasCover ? 'img' : 'div');
+    thumb.className = 'library-thumb';
+    if (t.hasCover) {
+      thumb.loading = 'lazy';
+      thumb.alt = '';
+      thumb.src = artUrl(file);
+    } else {
+      thumb.textContent = '♪';
+    }
+
+    const name = document.createElement('div');
+    name.className = 'library-name';
+    name.innerHTML = `
+      <div class="library-title">${highlightText(t.title || file.name, tokens)}</div>
+      <div class="library-meta">${highlightText([t.artist, t.album, t.year].filter(Boolean).join(' · ') || file.name, tokens)}</div>
+    `;
+
+    const size = document.createElement('span');
+    size.className = 'library-size';
+    size.textContent = formatBytes(file.size);
+
+    const actions = document.createElement('div');
+    actions.className = 'library-actions';
+
+    const FIX_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M13.2 3.6l3.2 3.2-8.4 8.4-3.9.7.7-3.9z"/></svg>';
+    const ART_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><rect x="3" y="3" width="14" height="14" rx="2.5"/><circle cx="7.4" cy="7.4" r="1.3" fill="currentColor" stroke="none"/><path d="M3.6 13.6l3.6-3.2 3 2.6 2.4-2 3.8 3.4"/></svg>';
+    const DEL_ICON = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4.5 6.2h11M8 6.2V4.7h4v1.5M6.4 6.2l.6 8.4h6l.6-8.4"/></svg>';
+
+    const fixBtn = document.createElement('button');
+    fixBtn.type = 'button';
+    fixBtn.className = 'btn btn-quiet btn-sm';
+    fixBtn.innerHTML = `${FIX_ICON}<span class="btn-label">Fix</span>`;
+    fixBtn.title = 'Edit the tags of this file';
+    fixBtn.setAttribute('aria-label', `Edit tags for ${t.title || file.name}`);
+    fixBtn.addEventListener('click', () => openTagDialog(file));
+
+    const coverBtn = document.createElement('button');
+    coverBtn.type = 'button';
+    coverBtn.className = 'btn btn-quiet btn-sm';
+    coverBtn.innerHTML = `${ART_ICON}<span class="btn-label">Cover</span>`;
+    coverBtn.title = 'Search and embed cover art';
+    coverBtn.setAttribute('aria-label', `Find cover art for ${t.title || file.name}`);
+    coverBtn.addEventListener('click', () => openCoverDialog(file));
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'btn btn-quiet btn-sm library-del';
+    delBtn.innerHTML = `${DEL_ICON}<span class="btn-label">Delete</span>`;
+    delBtn.title = 'Delete this file from the music folder';
+    delBtn.setAttribute('aria-label', `Delete ${t.title || file.name}`);
+    delBtn.addEventListener('click', () => openDeleteDialog(file));
+
+    actions.append(fixBtn, coverBtn, delBtn);
+    row.append(thumb, name, size, actions);
+    libraryList.appendChild(row);
+  });
+
+  // Big folders paint a page at a time, so opening the list is instant
+  if (rows.length > visible.length) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn btn-quiet btn-sm library-more';
+    const left = rows.length - visible.length;
+    more.textContent = `Show ${Math.min(left, LIBRARY_PAGE)} more (${left} left)`;
+    more.addEventListener('click', () => {
+      libraryRenderLimit += LIBRARY_PAGE;
+      renderLibrary();
+    });
+    libraryList.appendChild(more);
+  }
+}
+
+let libraryLoadedAt = 0;
+let libraryLoadedDir = '';
+
+async function loadLibraryFiles(force = false) {
   if (!libraryList) return;
   const dir = libraryDir();
   if (!dir) {
     libraryList.innerHTML = '<p class="hint">Set the music folder above, then open this list to fix a song\'s tags.</p>';
+    updateLibraryCount(0);
+    return;
+  }
+
+  // Coming back to the list within a few seconds shouldn't re-read the folder
+  if (!force && libraryFiles.length && libraryLoadedDir === dir && Date.now() - libraryLoadedAt < 20000) {
+    renderLibrary();
     return;
   }
 
@@ -1842,35 +2066,170 @@ async function loadLibraryFiles() {
     if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
 
     libraryFiles = data.files || [];
+    libraryLoadedAt = Date.now();
+    libraryLoadedDir = dir;
+    libraryRenderLimit = LIBRARY_PAGE;
     if (!libraryFiles.length) {
-      libraryList.innerHTML = '<p class="hint">No audio files in that folder yet.</p>';
+      libraryList.innerHTML = '<p class="hint library-empty">No audio files in that folder yet.</p>';
+      updateLibraryCount(0);
       return;
     }
-
-    libraryList.innerHTML = '';
-    libraryFiles.forEach(file => {
-      const row = document.createElement('div');
-      row.className = 'library-row';
-      const t = file.tags || {};
-      row.innerHTML = `
-        <div class="library-name">
-          <div class="library-title">${escapeHtml(t.title || file.name)}</div>
-          <div class="library-meta">${escapeHtml([t.artist, t.album, t.year].filter(Boolean).join(' · ') || 'no tags')}</div>
-        </div>
-        <span class="library-size">${formatBytes(file.size)}</span>
-        <button class="btn btn-quiet btn-sm" type="button">Fix</button>
-      `;
-      row.querySelector('button').addEventListener('click', () => openTagDialog(file));
-      libraryList.appendChild(row);
-    });
+    renderLibrary();
   } catch (err) {
     libraryList.innerHTML = `<p class="hint" style="color:var(--red)">${escapeHtml(err.message)}</p>`;
+    updateLibraryCount(0);
   }
+}
+
+// ── Live search ─────────────────────────────────────────
+let librarySearchTimer = null;
+function applyLibrarySearch(value) {
+  libraryQuery = value || '';
+  libraryRenderLimit = LIBRARY_PAGE;
+  if (librarySearchClear) librarySearchClear.classList.toggle('hidden', !libraryQuery.trim());
+  clearTimeout(librarySearchTimer);
+  librarySearchTimer = setTimeout(renderLibrary, 60);
+}
+
+librarySearchInput?.addEventListener('input', () => applyLibrarySearch(librarySearchInput.value));
+librarySearchInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && librarySearchInput.value) {
+    e.preventDefault();
+    librarySearchInput.value = '';
+    applyLibrarySearch('');
+  }
+});
+librarySearchClear?.addEventListener('click', () => {
+  if (librarySearchInput) { librarySearchInput.value = ''; librarySearchInput.focus(); }
+  applyLibrarySearch('');
+});
+
+// ── Delete a file ───────────────────────────────────────
+function openDeleteDialog(file) {
+  if (!deleteDialog) return;
+  deletingFile = file;
+  const t = file.tags || {};
+  deleteDialogFile.textContent = `${t.title || file.name}${t.artist ? ' — ' + t.artist : ''}`;
+  deleteDialog.showModal();
+}
+
+deleteCancelBtn?.addEventListener('click', () => deleteDialog?.close());
+
+deleteConfirmBtn?.addEventListener('click', async () => {
+  if (!deletingFile) return;
+  const file = deletingFile;
+  deleteConfirmBtn.disabled = true;
+  deleteConfirmBtn.textContent = 'Deleting…';
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: libraryDir(), name: file.name }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    libraryFiles = libraryFiles.filter(f => f.name !== file.name);
+    deleteDialog.close();
+    showToast(`Deleted ${file.tags?.title || file.name}`);
+    renderLibrary();
+  } catch (err) {
+    showToast(`Could not delete: ${err.message}`);
+  } finally {
+    deleteConfirmBtn.disabled = false;
+    deleteConfirmBtn.textContent = 'Delete';
+    deletingFile = null;
+  }
+});
+
+// ── Cover search ────────────────────────────────────────
+function openCoverDialog(file) {
+  if (!coverDialog) return;
+  coveringFile = file;
+  const t = file.tags || {};
+  coverDialogFile.textContent = file.name;
+  const guess = [t.title, t.artist].filter(Boolean).join(' ').trim()
+    || file.name.replace(/\.[a-z0-9]+$/i, '').replace(/[_]+/g, ' ').trim();
+  coverQueryInput.value = guess;
+  coverResults.innerHTML = '<p class="hint">Search to see cover art options.</p>';
+  coverDialog.showModal();
+  if (guess) searchCovers();
+}
+
+async function searchCovers() {
+  if (!coveringFile) return;
+  const q = coverQueryInput.value.trim();
+  if (!q) { coverResults.innerHTML = '<p class="hint">Type a song or artist first.</p>'; return; }
+
+  coverSearchBtn.disabled = true;
+  coverResults.innerHTML = '<p class="hint">Searching for covers…</p>';
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/covers?title=${encodeURIComponent(q)}`);
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    const covers = data.covers || [];
+    if (!covers.length) {
+      coverResults.innerHTML = '<p class="hint">No cover art found for that name.</p>';
+      return;
+    }
+    coverResults.innerHTML = '';
+    covers.forEach(cover => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'cover-option';
+      btn.title = [cover.title, cover.artist, cover.album].filter(Boolean).join(' — ');
+      btn.innerHTML = `<img src="${escapeHtml(cover.url)}" alt="" loading="lazy"><span>${escapeHtml(cover.album || cover.title || 'cover')}</span>`;
+      btn.addEventListener('click', () => applyCover(cover, btn));
+      coverResults.appendChild(btn);
+    });
+  } catch (err) {
+    coverResults.innerHTML = `<p class="hint" style="color:var(--red)">${escapeHtml(err.message)}</p>`;
+  } finally {
+    coverSearchBtn.disabled = false;
+  }
+}
+
+async function applyCover(cover, btn) {
+  if (!coveringFile) return;
+  const file = coveringFile;
+  btn.disabled = true;
+  showToast('Embedding the cover…');
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/cover`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dir: libraryDir(), name: file.name, url: cover.url }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    file.tags = data.tags || file.tags;
+    coverDialog.close();
+    renderLibrary();
+    showToast(`Cover added to ${file.tags?.title || file.name}`);
+  } catch (err) {
+    showToast(`Could not add the cover: ${err.message}`);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+coverSearchBtn?.addEventListener('click', searchCovers);
+coverQueryInput?.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); searchCovers(); }
+});
+coverCloseBtn?.addEventListener('click', () => coverDialog?.close());
+
+let pendingCoverUrl = '';
+
+function formatDurationMs(ms) {
+  if (!ms) return '';
+  const total = Math.round(ms / 1000);
+  return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
 function openTagDialog(file) {
   if (!tagDialog) return;
   editingFile = file;
+  pendingCoverUrl = '';
   const t = file.tags || {};
   tagDialogFile.textContent = file.name;
   tagTitle.value = t.title || '';
@@ -1879,34 +2238,69 @@ function openTagDialog(file) {
   tagYear.value = t.year || '';
   tagSuggest.classList.add('hidden');
   tagSuggest.innerHTML = '';
+  if (matchNote) matchNote.textContent = '';
   tagDialog.showModal();
 }
 
+// Scores the file against the catalogue (tags + filename + length) and shows
+// the ranked answers. One tap fills the fields and queues the cover art.
 tagAutofill?.addEventListener('click', async () => {
-  const q = [tagTitle.value, tagArtist.value].filter(Boolean).join(' ').trim();
-  if (!q) { showToast('Add a title or artist first, then look it up.'); return; }
-
+  if (!editingFile) return;
   tagAutofill.disabled = true;
-  tagAutofill.textContent = 'Looking up…';
+  tagAutofill.textContent = 'Matching…';
+  if (matchNote) matchNote.textContent = '';
+
   try {
-    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/find?title=${encodeURIComponent(tagTitle.value)}&artist=${encodeURIComponent(tagArtist.value)}`);
+    const params = new URLSearchParams({
+      dir: libraryDir(),
+      name: editingFile.name,
+      title: tagTitle.value.trim(),
+      artist: tagArtist.value.trim(),
+    });
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/match?${params}`);
     const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+
     const matches = data.matches || [];
-    if (!matches.length) { showToast('No match found for that name.'); return; }
+    if (!matches.length) {
+      tagSuggest.classList.remove('hidden');
+      tagSuggest.innerHTML = '<p class="hint">No catalogue match for that name.</p>';
+      return;
+    }
+
+    if (matchNote) {
+      const len = data.fileDurationMs ? ` · file length ${formatDurationMs(data.fileDurationMs)}` : '';
+      matchNote.textContent = `Searched “${data.query}”${len} — best match is ${matches[0].score}% confident.`;
+    }
 
     tagSuggest.classList.remove('hidden');
     tagSuggest.innerHTML = '';
-    matches.forEach(m => {
+    matches.forEach((m, index) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.textContent = `${m.title} — ${m.artist}${m.album ? ' · ' + m.album : ''}${m.year ? ' · ' + m.year : ''}`;
+      b.className = 'match-row';
+      const bits = [m.title, m.artist].filter(Boolean).join(' — ');
+      const extra = [m.album, m.year, formatDurationMs(m.durationMs)].filter(Boolean).join(' · ');
+      const why = (m.reasons || []).join(', ');
+      b.innerHTML = `
+        <span class="match-score match-${m.confidence}">${m.score}%</span>
+        <span class="match-body">
+          <span class="match-title">${index === 0 ? '<span class="match-best">Best</span> ' : ''}${escapeHtml(bits)}</span>
+          <span class="match-sub">${escapeHtml(extra)}${why ? ' · ' + escapeHtml(why) : ''}</span>
+        </span>
+      `;
       b.addEventListener('click', () => {
         tagTitle.value = m.title || '';
         tagArtist.value = m.artist || '';
         tagAlbum.value = m.album || '';
         tagYear.value = m.year || '';
+        pendingCoverUrl = m.coverArt || '';
         tagSuggest.classList.add('hidden');
-        showToast('Filled from the lookup — press Save to write it.');
+        if (matchNote) {
+          matchNote.textContent = pendingCoverUrl
+            ? 'Match applied — Save writes the tags and the cover art.'
+            : 'Match applied — Save writes the tags.';
+        }
       });
       tagSuggest.appendChild(b);
     });
@@ -1914,7 +2308,7 @@ tagAutofill?.addEventListener('click', async () => {
     showToast(`Lookup failed: ${err.message}`);
   } finally {
     tagAutofill.disabled = false;
-    tagAutofill.textContent = 'Look up from the web';
+    tagAutofill.textContent = 'Find the right match';
   }
 });
 
@@ -1937,9 +2331,27 @@ tagSave?.addEventListener('click', async () => {
     const data = await res.json();
     if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
     editingFile.tags = data.tags;
+
+    let coverAdded = false;
+    if (pendingCoverUrl) {
+      try {
+        const coverRes = await apiFetch(`${getBaseUrl() || ''}/api/library/cover`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dir: libraryDir(), name: editingFile.name, url: pendingCoverUrl }),
+        });
+        const coverData = await coverRes.json();
+        if (coverRes.ok && !coverData.error) {
+          editingFile.tags = coverData.tags || editingFile.tags;
+          coverAdded = true;
+        }
+      } catch (_) { /* tags are saved; the cover is a bonus */ }
+      pendingCoverUrl = '';
+    }
+
     tagDialog.close();
-    showToast(`Saved tags for ${data.tags.title || editingFile.name}`);
-    loadLibraryFiles();
+    showToast(`Saved ${coverAdded ? 'tags and cover for' : 'tags for'} ${data.tags.title || editingFile.name}`);
+    loadLibraryFiles(true);
   } catch (err) {
     showToast(`Could not save: ${err.message}`);
   } finally {
@@ -1947,7 +2359,7 @@ tagSave?.addEventListener('click', async () => {
   }
 });
 
-refreshLibraryBtn?.addEventListener('click', loadLibraryFiles);
+refreshLibraryBtn?.addEventListener('click', () => loadLibraryFiles(true));
 
 // load the file list when the Library view opens
 document.querySelector('.nav-item[data-view="library"]')?.addEventListener('click', () => {

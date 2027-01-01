@@ -1828,43 +1828,196 @@ function isInsideDir(dir, file) {
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-function readTags(file) {
+const EMPTY_TAGS = { title: '', artist: '', album: '', year: '' };
+
+// Tag reads are the slow part of the library list, so keep them keyed on
+// file + size + mtime: editing a file busts its own entry, nothing else.
+const tagCache = new Map();
+
+function readTags(file, stat) {
+  const key = file;
+  const stamp = stat ? `${stat.size}:${stat.mtimeMs}` : '';
+  const hit = tagCache.get(key);
+  if (hit && hit.stamp === stamp) return hit.tags;
+
+  let tags = { ...EMPTY_TAGS, hasCover: false };
   try {
-    const tags = NodeID3.read(file) || {};
-    return {
-      title: tags.title || '',
-      artist: tags.artist || '',
-      album: tags.album || '',
-      year: tags.year || '',
+    const raw = NodeID3.read(file) || {};
+    tags = {
+      title: raw.title || '',
+      artist: raw.artist || '',
+      album: raw.album || '',
+      year: raw.year || '',
+      hasCover: !!(raw.image && raw.image.imageBuffer),
     };
-  } catch (_) {
-    return { title: '', artist: '', album: '', year: '' };
-  }
+  } catch (_) { /* unreadable tags stay empty */ }
+
+  if (stat) tagCache.set(key, { stamp, tags });
+  return tags;
 }
 
-// GET /api/library?dir=… — the audio files in the music folder, with their tags
+function forgetTags(file) {
+  tagCache.delete(path.resolve(file));
+  tagCache.delete(file);
+}
+
+// GET /api/library?dir=…&q=… — the audio files in the music folder, with their
+// tags. `q` narrows the list before tags are read, so search stays fast.
 app.get('/api/library', (req, res) => {
   const dir = resolveLibraryDir(req.query.dir);
   if (!dir) return res.status(400).json({ error: 'Set your music folder in Library first.' });
   if (!fs.existsSync(dir)) return res.status(400).json({ error: `Folder not found: ${dir}` });
 
-  try {
-    const files = fs.readdirSync(dir)
-      .filter(f => /\.(mp3|m4a|flac|ogg|opus)$/i.test(f))
-      .slice(0, 400);
+  const needle = String(req.query.q || '').trim().toLowerCase();
+  const wants = needle
+    ? needle.split(/\s+/).filter(Boolean)
+    : [];
+  const matches = (row) => wants.every(w => row.haystack.includes(w));
 
-    const items = files.map(name => {
+  try {
+    const names = fs.readdirSync(dir)
+      .filter(f => /\.(mp3|m4a|flac|ogg|opus)$/i.test(f));
+
+    const items = [];
+    for (const name of names) {
       const full = path.join(dir, name);
-      const stat = fs.statSync(full);
-      return {
+      let stat;
+      try { stat = fs.statSync(full); } catch (_) { continue; }
+      if (!stat.isFile()) continue;
+
+      const tags = name.toLowerCase().endsWith('.mp3') ? readTags(full, stat) : { ...EMPTY_TAGS, hasCover: false };
+      const row = {
         name,
         size: stat.size,
         modifiedAt: stat.mtimeMs,
-        tags: name.toLowerCase().endsWith('.mp3') ? readTags(full) : { title: '', artist: '', album: '', year: '' },
+        tags,
+        haystack: [name, tags.title, tags.artist, tags.album, tags.year]
+          .filter(Boolean).join(' ').toLowerCase(),
       };
-    });
+      if (wants.length && !matches(row)) continue;
 
-    return res.json({ dir, count: items.length, files: items });
+      items.push({ name: row.name, size: row.size, modifiedAt: row.modifiedAt, tags: row.tags });
+      if (items.length >= 2000) break;
+    }
+
+    items.sort((a, b) => (b.modifiedAt || 0) - (a.modifiedAt || 0));
+    return res.json({ dir, count: items.length, total: names.length, query: needle, files: items });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/library/art?dir=…&name=… — the embedded cover art of one file
+app.get('/api/library/art', (req, res) => {
+  const dir = resolveLibraryDir(req.query.dir);
+  if (!dir) return res.status(400).json({ error: 'Music folder is not configured.' });
+  if (!req.query.name) return res.status(400).json({ error: 'Which file?' });
+
+  const file = path.resolve(dir, String(req.query.name));
+  if (!isInsideDir(dir, file)) return res.status(400).json({ error: 'That file is outside the music folder.' });
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'File not found.' });
+
+  try {
+    const raw = NodeID3.read(file) || {};
+    const img = raw.image && raw.image.imageBuffer;
+    if (!img || !img.length) return res.status(404).json({ error: 'No cover art in that file.' });
+    res.set('Content-Type', raw.image.mime || 'image/jpeg');
+    res.set('Cache-Control', 'private, max-age=300');
+    return res.send(img);
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/library/delete — remove one file from the music folder
+app.post('/api/library/delete', (req, res) => {
+  const { dir: requestedDir, name } = req.body || {};
+  const dir = resolveLibraryDir(requestedDir);
+  if (!dir) return res.status(400).json({ error: 'Music folder is not configured.' });
+  if (!name) return res.status(400).json({ error: 'Which file?' });
+
+  const file = path.resolve(dir, name);
+  if (!isInsideDir(dir, file)) return res.status(400).json({ error: 'That file is outside the music folder.' });
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'File not found.' });
+
+  try {
+    fs.unlinkSync(file);
+    forgetTags(file);
+    console.log(`[Solora] Deleted library file: ${file}`);
+    return res.json({ ok: true, name });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/library/covers?title=…&artist=… — candidate cover art from the
+// search sources (used by the Library cover picker).
+app.get('/api/library/covers', async (req, res) => {
+  const title = (req.query.title || '').trim();
+  const artist = (req.query.artist || '').trim();
+  const query = [title, artist].filter(Boolean).join(' ').trim();
+  if (!query) return res.status(400).json({ error: 'Add a title or artist to look up.' });
+
+  try {
+    const lists = [];
+    for (const name of ['itunes', 'deezer']) {
+      try { lists.push(await searchWithProvider(name, query, 8, '', '')); } catch (_) {}
+    }
+    const seen = new Set();
+    const covers = [];
+    for (const r of mergeSearchResults(lists.flat())) {
+      const url = (r.coverArt || '').trim();
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      covers.push({
+        url,
+        title: r.title || '',
+        artist: r.artist || '',
+        album: r.album || '',
+        year: r.year || '',
+        source: (r.sources && r.sources[0]) || r.source || '',
+      });
+      if (covers.length >= 12) break;
+    }
+    return res.json({ query, covers });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/library/cover — download a cover image and embed it in the file
+app.post('/api/library/cover', async (req, res) => {
+  const { dir: requestedDir, name, url } = req.body || {};
+  const dir = resolveLibraryDir(requestedDir);
+  if (!dir) return res.status(400).json({ error: 'Music folder is not configured.' });
+  if (!name) return res.status(400).json({ error: 'Which file?' });
+  if (!/^https?:\/\//i.test(String(url || ''))) return res.status(400).json({ error: 'Pick a cover first.' });
+
+  const file = path.resolve(dir, name);
+  if (!isInsideDir(dir, file)) return res.status(400).json({ error: 'That file is outside the music folder.' });
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'File not found.' });
+  if (!file.toLowerCase().endsWith('.mp3')) {
+    return res.status(400).json({ error: 'Only MP3 covers can be embedded here.' });
+  }
+
+  try {
+    const imgRes = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    if (!imgRes.ok) throw new Error(`Cover download failed (HTTP ${imgRes.status}).`);
+    const buffer = Buffer.from(await imgRes.arrayBuffer());
+    if (!buffer.length) throw new Error('The cover image came back empty.');
+    const mime = buffer[0] === 0x89 && buffer[1] === 0x50 ? 'image/png' : 'image/jpeg';
+
+    NodeID3.update({
+      image: {
+        mime,
+        type: { id: 3, name: 'front cover' },
+        description: 'Cover',
+        imageBuffer: buffer,
+      },
+    }, file);
+
+    forgetTags(file);
+    return res.json({ ok: true, name, bytes: buffer.length, tags: readTags(file, fs.statSync(file)) });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -1892,7 +2045,8 @@ app.post('/api/library/tags', (req, res) => {
     };
     if (year) tags.year = String(year).trim();
     NodeID3.update(tags, file);
-    return res.json({ ok: true, name, tags: readTags(file) });
+    forgetTags(file);
+    return res.json({ ok: true, name, tags: readTags(file, fs.statSync(file)) });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }
@@ -1913,6 +2067,170 @@ app.get('/api/library/find', async (req, res) => {
     }
     const merged = mergeSearchResults(lists.flat()).slice(0, 5);
     return res.json({ query, matches: merged });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// ─────────────────────────────────────────────
+// Track matching — score what the catalogue says against what the file
+// claims (tags + filename + length), so a mislabelled song can be fixed
+// instead of guessed at.
+// ─────────────────────────────────────────────
+function normText(s) {
+  return String(s || '')
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, ' ')
+    .replace(/\b(feat|ft|featuring|with)\b.*$/i, ' ')
+    .replace(/\b(official|video|videoclip|audio|lyrics?|hd|hq|remaster(ed)?|version|edit|mono|stereo|mv|lyric|visualizer)\b/g, ' ')
+    .replace(/[^a-z0-9\u00c0-\u024f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenSet(s) {
+  return new Set(normText(s).split(' ').filter(t => t.length > 1 || /\d/.test(t)));
+}
+
+// Sørensen–Dice over word sets: robust to word order and filler words
+function diceSim(a, b) {
+  const A = tokenSet(a), B = tokenSet(b);
+  if (!A.size || !B.size) return 0;
+  let inter = 0;
+  A.forEach(t => { if (B.has(t)) inter++; });
+  return (2 * inter) / (A.size + B.size);
+}
+
+function textSim(a, b) {
+  const na = normText(a), nb = normText(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  if (na.includes(nb) || nb.includes(na)) {
+    const shorter = Math.min(na.length, nb.length) / Math.max(na.length, nb.length);
+    return 0.72 + 0.25 * shorter;
+  }
+  return diceSim(na, nb);
+}
+
+function durationScore(actualMs, expectedMs) {
+  if (!actualMs || !expectedMs) return null;
+  const delta = Math.abs(actualMs - expectedMs) / 1000;
+  if (delta <= 1.5) return 1;
+  if (delta <= 4) return 0.78;
+  if (delta <= 8) return 0.42;
+  if (delta <= 15) return 0.16;
+  return 0;
+}
+
+function parseFileName(name) {
+  const base = String(name || '').replace(/\.[a-z0-9]+$/i, '').replace(/_/g, ' ').trim();
+  const noTrack = base.replace(/^\s*\d{1,3}\s*[-.)]\s*/, '').trim() || base;
+  const parts = noTrack.split(/\s+[-–—]\s+/);
+  if (parts.length >= 2) {
+    return { artist: parts[0].trim(), title: parts.slice(1).join(' - ').trim() };
+  }
+  return { artist: '', title: noTrack };
+}
+
+function scoreCandidate(candidate, target, fileDurationMs) {
+  const titleSim = textSim(target.title, candidate.title);
+  const artistSim = target.artist ? textSim(target.artist, candidate.artist) : 0;
+  const dScore = durationScore(fileDurationMs, candidate.durationMs || 0);
+
+  // Weights shift when the file has no artist hint or no readable length
+  let score;
+  if (target.artist && dScore !== null) score = 0.55 * titleSim + 0.25 * artistSim + 0.20 * dScore;
+  else if (target.artist) score = 0.68 * titleSim + 0.32 * artistSim;
+  else if (dScore !== null) score = 0.80 * titleSim + 0.20 * dScore;
+  else score = titleSim;
+
+  // A wildly different length is a real signal even when the words match
+  if (dScore === 0 && titleSim > 0.5) score *= 0.72;
+
+  const reasons = [];
+  if (titleSim >= 0.85) reasons.push('title matches');
+  else if (titleSim >= 0.55) reasons.push('title close');
+  if (artistSim >= 0.85) reasons.push('artist matches');
+  else if (artistSim >= 0.55) reasons.push('artist close');
+  if (dScore !== null) {
+    const delta = Math.abs((fileDurationMs || 0) - (candidate.durationMs || 0)) / 1000;
+    if (dScore >= 0.99) reasons.push('length matches');
+    else if (dScore >= 0.7) reasons.push(`length close (${Math.round(delta)}s off)`);
+    else if (dScore <= 0.2) reasons.push(`length differs (${Math.round(delta)}s off)`);
+  }
+  if (candidate.sources && candidate.sources.length > 1) reasons.push('found on both sources');
+
+  return {
+    ...candidate,
+    score: Math.round(score * 100),
+    confidence: score >= 0.8 ? 'high' : score >= 0.6 ? 'medium' : 'low',
+    titleSim: Math.round(titleSim * 100),
+    artistSim: Math.round(artistSim * 100),
+    durationDeltaMs: fileDurationMs && candidate.durationMs ? Math.abs(fileDurationMs - candidate.durationMs) : null,
+    reasons,
+  };
+}
+
+// GET /api/library/match?dir=…&name=…&title=…&artist=…
+// Best catalogue matches for one file, ranked with a confidence score.
+app.get('/api/library/match', async (req, res) => {
+  const dir = resolveLibraryDir(req.query.dir);
+  const fileName = String(req.query.name || '').trim();
+  const fromName = parseFileName(fileName);
+
+  let title = String(req.query.title || '').trim() || fromName.title;
+  let artist = String(req.query.artist || '').trim() || fromName.artist;
+  if (!title && !artist) return res.status(400).json({ error: 'Add a title or artist to look up.' });
+
+  const target = { title, artist };
+  const query = [title, artist].filter(Boolean).join(' ').trim();
+
+  let fileDurationMs = 0;
+  if (dir && fileName) {
+    const file = path.resolve(dir, fileName);
+    if (isInsideDir(dir, file) && fs.existsSync(file)) {
+      try { fileDurationMs = await probeDurationMs(file); } catch (_) { fileDurationMs = 0; }
+    }
+  }
+
+  // The tags can lie, so the filename gets its own shot at the catalogue
+  const attempts = [{ target, query, matchedBy: 'tags' }];
+  const nameQuery = [fromName.title, fromName.artist].filter(Boolean).join(' ').trim();
+  if (nameQuery && (fromName.title !== title || fromName.artist !== artist)) {
+    attempts.push({ target: fromName, query: nameQuery, matchedBy: 'filename' });
+  }
+
+  try {
+    const scored = new Map();
+    for (const attempt of attempts) {
+      let lists = [];
+      try {
+        lists = await Promise.all(
+          ['itunes', 'deezer'].map(name => searchWithProvider(name, attempt.query, 12, '', '').catch(() => []))
+        );
+      } catch (_) { lists = []; }
+
+      for (const candidate of mergeSearchResults(lists.flat())) {
+        const row = scoreCandidate(candidate, attempt.target, fileDurationMs);
+        // Nudge filename hits down a hair: tags are usually the better hint
+        if (attempt.matchedBy === 'filename') row.score = Math.max(0, row.score - 2);
+        const key = `${normText(row.title)}|${normText(row.artist)}`;
+        const existing = scored.get(key);
+        if (!existing || row.score > existing.score) {
+          scored.set(key, { ...row, matchedBy: attempt.matchedBy });
+        }
+      }
+    }
+
+    const matches = [...scored.values()].sort((a, b) => b.score - a.score).slice(0, 6);
+
+    return res.json({
+      query,
+      target,
+      fileDurationMs,
+      best: matches[0] || null,
+      matches,
+    });
   } catch (err) {
     return res.status(500).json({ error: err.message });
   }

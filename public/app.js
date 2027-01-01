@@ -817,6 +817,7 @@ function renderSearchResults(data, base) {
     const metaParts = [];
     if (cleanAlbum) metaParts.push(cleanAlbum);
     if (track.year) metaParts.push(track.year);
+    if (track.sources && track.sources.length > 1) metaParts.push(`${track.sources.length} sources agree`);
     const metaLine = metaParts.join(' · ');
 
     const card = document.createElement('div');
@@ -891,7 +892,8 @@ function appendTrackCard(track, base) {
 
   const metaParts = [];
   if (cleanAlbum) metaParts.push(cleanAlbum);
-  if (track.year)  metaParts.push(track.year);
+  if (track.year) metaParts.push(track.year);
+  if (track.sources && track.sources.length > 1) metaParts.push(`${track.sources.length} sources agree`);
   const metaLine = metaParts.join(' · ');
 
   card.innerHTML = `
@@ -981,7 +983,8 @@ function renderMetadata(data, base) {
 
     const metaParts = [];
     if (cleanAlbum) metaParts.push(cleanAlbum);
-    if (track.year)  metaParts.push(track.year);
+    if (track.year) metaParts.push(track.year);
+    if (track.sources && track.sources.length > 1) metaParts.push(`${track.sources.length} sources agree`);
     const metaLine = metaParts.join(' · ');
 
     card.innerHTML = `
@@ -1145,6 +1148,9 @@ downloadSelectedZipBtn.addEventListener('click', () => {
         setProgress(pct, `Completed ${msg.data.completed} of ${msg.data.total}...`);
         hideTrackProgress(msg.data.id);
         if (msg.data.id) markTrackAsDownloaded(msg.data.id);
+        if (msg.data.match && msg.data.match.ok === false) {
+          showToast(`⚠ "${msg.data.title}" may be a different version — length differs by ${Math.round(msg.data.match.deltaMs / 1000)}s`, 7000);
+        }
       } else if (msg.type === 'track_fail') {
         const pct = Math.round((msg.data.completed / msg.data.total) * 90);
         setProgress(pct, `${msg.data.completed}/${msg.data.total} — ⚠ Failed: ${msg.data.title}`);

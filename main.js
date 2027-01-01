@@ -831,6 +831,17 @@ function downloadWithSpotdl(trackInfo, targetDir, activeProcesses) {
 // Falls back to spotdl if yt-dlp produces no file.
 // Returns: { mp3Path }
 // ─────────────────────────────────────────────
+
+// Human answer to "is this the right version?" used in the job log.
+function describeMatch(result) {
+  const m = result?.match;
+  const via = result?.source ? `via ${result.source}` : 'downloaded';
+  if (!m || m.ok === null || !m.expectedMs || !m.actualMs) return via;
+  const fmt = (ms) => `${Math.floor(ms / 60000)}:${String(Math.round((ms % 60000) / 1000)).padStart(2, '0')}`;
+  if (m.ok) return `${via} · length matches (${fmt(m.actualMs)})`;
+  return `${via} · ⚠ length differs by ${Math.round(m.deltaMs / 1000)}s (${fmt(m.actualMs)} vs ${fmt(m.expectedMs)})`;
+}
+
 function probeDurationMs(file) {
   return new Promise(resolve => {
     const bin = findExecutable('ffprobe');
@@ -1180,8 +1191,9 @@ app.post('/api/zip-start', async (req, res) => {
             send('fallback', { tool: 'spotdl', title: track.title });
           }
           completedCount++;
-          send('track_done', { id: track.id, title: track.title, completed: completedCount, total: tracks.length });
-          send('log', `✓ Done: ${track.title} (${completedCount}/${tracks.length})`);
+          const verdict = describeMatch(result);
+          send('track_done', { id: track.id, title: track.title, completed: completedCount, total: tracks.length, source: result?.source || '', match: result?.match || null, verdict });
+          send('log', `✓ Done: ${track.title} — ${verdict} (${completedCount}/${tracks.length})`);
         } catch (err) {
           completedCount++;
           send('track_fail', { id: track.id, title: track.title, completed: completedCount, total: tracks.length, error: err.message });
@@ -1315,8 +1327,9 @@ app.post('/api/send-to-navidrome', async (req, res) => {
         }
         succeeded++;
         completedCount++;
-        send('track_done', { id: track.id, title: track.title, completed: completedCount, total: tracks.length });
-        send('log', `✓ Done: ${track.title} (${completedCount}/${tracks.length})`);
+        const verdict = describeMatch(result);
+        send('track_done', { id: track.id, title: track.title, completed: completedCount, total: tracks.length, source: result?.source || '', match: result?.match || null, verdict });
+        send('log', `✓ Done: ${track.title} — ${verdict} (${completedCount}/${tracks.length})`);
       } catch (err) {
         failed++;
         completedCount++;

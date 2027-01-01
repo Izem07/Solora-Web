@@ -348,6 +348,23 @@ if (NAVIDROME_DIR && !fs.existsSync(NAVIDROME_DIR)) {
   try { fs.mkdirSync(NAVIDROME_DIR, { recursive: true }); } catch (e) {}
 }
 
+// Serve index.html with asset versions taken from the files themselves, so a
+// browser can never run a stale app.js after an update.
+app.get('/', (req, res, next) => {
+  fs.readFile(path.join(__dirname, 'public', 'index.html'), 'utf8', (err, html) => {
+    if (err) return next();
+    const stamp = (file) => {
+      try { return Math.floor(fs.statSync(path.join(__dirname, 'public', file)).mtimeMs).toString(36); }
+      catch (_) { return '0'; }
+    };
+    const out = html
+      .replace(/style\.css(\?v=[^"']*)?/g, () => `style.css?v=${stamp('style.css')}`)
+      .replace(/app\.js(\?v=[^"']*)?/g, () => `app.js?v=${stamp('app.js')}`);
+    res.setHeader('Cache-Control', 'no-store, must-revalidate');
+    res.type('html').send(out);
+  });
+});
+
 app.use(express.static(path.join(__dirname, 'public'), {
   etag: false,
   maxAge: 0,

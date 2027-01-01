@@ -1953,3 +1953,59 @@ refreshLibraryBtn?.addEventListener('click', loadLibraryFiles);
 document.querySelector('.nav-item[data-view="library"]')?.addEventListener('click', () => {
   setTimeout(loadLibraryFiles, 50);
 });
+
+// ─────────────────────────────────────────────────
+// Stream bridge — auto-fill URL + token so it just works
+// ─────────────────────────────────────────────────
+async function initBridge() {
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/bridge-token`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    if (bridgeEnabledToggle && data.enabled) {
+      bridgeEnabledToggle.checked = true;
+      localStorage.setItem('solora_bridge_enabled', 'true');
+    }
+    if (bridgeUrlInput && !bridgeUrlInput.value.trim() && data.url) {
+      bridgeUrlInput.value = data.url;
+      localStorage.setItem('solora_bridge_url', data.url);
+    }
+    if (bridgeTokenInput && !bridgeTokenInput.value.trim() && data.token) {
+      bridgeTokenInput.value = data.token;
+      localStorage.setItem('solora_bridge_token', data.token);
+    }
+    updateRailStatus();
+  } catch (_) { /* bridge is optional */ }
+}
+
+initBridge();
+
+const testBridgeBtn = document.getElementById('testBridgeBtn');
+testBridgeBtn?.addEventListener('click', async () => {
+  const { enabled, url, token } = getBridgeConfig();
+  const show = (cls, msg) => { bridgeStatus.className = `navidrome-status ${cls}`; bridgeStatus.textContent = msg; };
+  if (!enabled) return show('error', 'Bridge is off — enable it first.');
+  if (!url || !token) return show('error', 'Bridge URL and token are needed.');
+
+  testBridgeBtn.disabled = true;
+  show('checking', 'Checking the bridge…');
+  try {
+    const res = await apiFetch(`${url.replace(/\/+$/, '')}/bridge/status?token=${encodeURIComponent(token)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || `Server ${res.status}`);
+    show('success', `Bridge is live — ${data.activeStreams}/${data.maxConcurrent} streams in use.`);
+  } catch (err) {
+    show('error', `Bridge failed: ${err.message}`);
+  } finally {
+    testBridgeBtn.disabled = false;
+  }
+});
+
+// Show how to point a Subsonic client at this server
+(function showSubsonicInfo() {
+  const urlInput = document.getElementById('subsonicUrlInput');
+  const credsInput = document.getElementById('subsonicCredsInput');
+  if (urlInput) urlInput.value = `${window.location.origin}/rest`;
+  if (credsInput) credsInput.value = 'any username and password';
+})();

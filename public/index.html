@@ -189,6 +189,10 @@
             <input type="password" id="bridgeTokenInput" placeholder="BRIDGE_TOKEN" autocomplete="off">
           </div>
         </div>
+        <div class="card-actions">
+          <button type="button" id="testBridgeBtn" class="btn btn-quiet">Test bridge</button>
+          <span class="hint">Read-only: it streams your Navidrome library, nothing can be written.</span>
+        </div>
         <span id="bridgeStatus" class="navidrome-status hidden"></span>
       </div>
 
@@ -218,6 +222,20 @@
           </div>
         </div>
         <span id="spotifyStatus" class="navidrome-status hidden"></span>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Use Solora from a Subsonic app</h2></div>
+        <p class="card-note">Any Subsonic/Navidrome client — Navibeat, Symfonium, DSub — can use Solora as its server. Search runs across every source and the audio streams straight from the source: nothing is downloaded or stored.</p>
+        <div class="field-block">
+          <label class="field-label">Server URL</label>
+          <input type="text" id="subsonicUrlInput" readonly>
+        </div>
+        <div class="field-block">
+          <label class="field-label">Username / password</label>
+          <input type="text" id="subsonicCredsInput" readonly>
+        </div>
+        <span id="subsonicStatus" class="navidrome-status hidden"></span>
       </div>
 
       <div class="card">

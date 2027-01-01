@@ -107,8 +107,28 @@ const NAVIDROME_SALT = process.env.NAVIDROME_SALT || '';
 // non-admin account (NAVIDROME_BRIDGE_USER/PASS, falls back to the
 // main NAVIDROME_USER/PASSWORD). Never exposes admin/write routes.
 // ─────────────────────────────────────────────
-const BRIDGE_ENABLED = process.env.BRIDGE_ENABLED === 'true';
-const BRIDGE_TOKEN = process.env.BRIDGE_TOKEN || '';
+// On by default; opt out with BRIDGE_ENABLED=false.
+const BRIDGE_ENABLED = (process.env.BRIDGE_ENABLED || 'true').toLowerCase() !== 'false';
+
+// Token: from env, or generated once and kept in .bridge-token so the bridge
+// works on a fresh install without editing anything.
+function loadOrCreateBridgeToken() {
+  if (process.env.BRIDGE_TOKEN) return process.env.BRIDGE_TOKEN;
+  const file = path.join(__dirname, '.bridge-token');
+  try {
+    if (fs.existsSync(file)) {
+      const existing = fs.readFileSync(file, 'utf8').trim();
+      if (existing) return existing;
+    }
+    const token = crypto.randomBytes(20).toString('base64url');
+    fs.writeFileSync(file, token, { mode: 0o600 });
+    return token;
+  } catch (_) {
+    return crypto.randomBytes(20).toString('base64url');
+  }
+}
+
+const BRIDGE_TOKEN = loadOrCreateBridgeToken();
 const BRIDGE_PORT = process.env.BRIDGE_PORT || '';
 const BRIDGE_MAX_CONCURRENT = Math.max(1, parseInt(process.env.BRIDGE_MAX_CONCURRENT || '4', 10));
 
@@ -233,7 +253,23 @@ app.all('/bridge/*', (req, res, next) => {
   next();
 });
 
+// The UI needs the token to build bridge URLs; /api is password-gated.
+app.get('/api/bridge-token', (req, res) => {
+  res.json({ enabled: BRIDGE_ENABLED, token: BRIDGE_TOKEN, url: `${req.protocol}://${req.get('host')}` });
+});
+
 // Bridge status / info (read-only)
+app.get('/api/bridge', (_req, res) => {
+  res.json({
+    enabled: BRIDGE_ENABLED,
+    token: BRIDGE_TOKEN,
+    maxConcurrent: BRIDGE_MAX_CONCURRENT,
+    activeStreams: bridgeActiveStreams,
+    folderId: process.env.NAVIDROME_BRIDGE_FOLDER_ID || '',
+    navidromeConfigured: !!NAVIDROME_URL,
+  });
+});
+
 app.get('/bridge/status', requireBridgeToken, (_req, res) => {
   res.json({
     enabled: true,
@@ -1881,6 +1917,178 @@ app.get('/api/library/find', async (req, res) => {
     return res.status(500).json({ error: err.message });
   }
 });
+
+
+// ─────────────────────────────────────────────
+// Subsonic façade — lets a Navidrome client (e.g. Navibeat) use Solora as its
+// server: search the catalogue and stream any song straight from yt-dlp.
+// Nothing is downloaded or stored.
+// ─────────────────────────────────────────────
+const SUBSONIC_USER = process.env.SUBSONIC_USER || '';
+const SUBSONIC_PASS = process.env.SUBSONIC_PASS || '';
+
+function subsonicOk(extra) {
+  return { 'subsonic-response': { status: 'ok', version: '1.16.1', type: 'solora', serverVersion: '1.0', ...extra } };
+}
+function subsonicFail(code, message) {
+  return { 'subsonic-response': { status: 'failed', version: '1.16.1', error: { code, message } } };
+}
+
+function encodeSongId(track) {
+  const payload = {
+    t: track.title || '',
+    a: track.artist || '',
+    y: track.youtubeUrl || '',
+    c: track.coverArt || '',
+    d: Math.round((track.durationMs || 0) / 1000),
+  };
+  return Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+}
+function decodeSongId(id) {
+  try { return JSON.parse(Buffer.from(String(id), 'base64url').toString('utf8')); }
+  catch (_) { return null; }
+}
+
+// Subsonic clients authenticate per request with u + p (or u + t + s).
+function subsonicAuthed(req) {
+  if (!SUBSONIC_USER) return true; // open server: any credentials work
+  const u = req.query.u || '';
+  const p = req.query.p || '';
+  return u === SUBSONIC_USER && (!SUBSONIC_PASS || p === SUBSONIC_PASS);
+}
+
+function toSubsonicSong(track) {
+  const id = encodeSongId(track);
+  return {
+    id,
+    parent: '1',
+    isDir: false,
+    title: track.title || 'Unknown Title',
+    album: track.album || '',
+    artist: track.artist || 'Unknown Artist',
+    track: 1,
+    year: track.year ? parseInt(track.year, 10) : 0,
+    genre: '',
+    coverArt: track.coverArt || '',
+    size: 0,
+    contentType: 'audio/mp4',
+    suffix: 'm4a',
+    duration: Math.round((track.durationMs || 0) / 1000),
+    bitRate: 128,
+    path: `solora/${(track.artist || 'unknown')}/${track.title || 'track'}`.toLowerCase().replace(/\s+/g, '-'),
+    playCount: 0,
+    discNumber: 1,
+    created: new Date().toISOString(),
+    albumId: 'solora',
+    artistId: 'solora',
+    type: 'music',
+  };
+}
+
+async function catalogueSearch(query, limit) {
+  const lists = [];
+  for (const name of ['itunes', 'deezer']) {
+    try { lists.push(await searchWithProvider(name, query, limit, '', '')); } catch (_) {}
+  }
+  let merged = mergeSearchResults(lists.flat());
+  if (!merged.length && findExecutable('yt-dlp')) {
+    try { merged = mergeSearchResults(await searchYouTube(query, limit)); } catch (_) {}
+  }
+  return merged.slice(0, limit);
+}
+
+function subsonicRoutes(prefix) {
+  const app2 = express.Router();
+
+  app2.use((req, res, next) => {
+    if (!subsonicAuthed(req)) return res.status(401).json(subsonicFail(40, 'Wrong username or password.'));
+    next();
+  });
+
+  app2.get('/ping', (_req, res) => res.json(subsonicOk()));
+
+  app2.get('/getMusicFolders', (_req, res) =>
+    res.json(subsonicOk({ musicFolders: { musicFolder: [{ id: 1, name: 'Solora' }] } })));
+
+  app2.get('/search3', async (req, res) => {
+    const query = (req.query.query || '').trim();
+    const count = Math.min(50, parseInt(req.query.songCount, 10) || 25);
+    if (!query) return res.json(subsonicOk({ searchResult3: {} }));
+    try {
+      const tracks = await catalogueSearch(query, count);
+      return res.json(subsonicOk({ searchResult3: { song: tracks.map(toSubsonicSong) } }));
+    } catch (err) {
+      return res.json(subsonicFail(0, err.message));
+    }
+  });
+
+  app2.get('/getSong', (req, res) => {
+    const data = decodeSongId(req.query.id);
+    if (!data) return res.json(subsonicFail(70, 'Song not found.'));
+    return res.json(subsonicOk({ song: toSubsonicSong({ ...data, title: data.t, artist: data.a, durationMs: (data.d || 0) * 1000 }) }));
+  });
+
+  app2.get('/stream', (req, res) => {
+    const data = decodeSongId(req.query.id);
+    if (!data || (!data.y && !data.t)) return res.status(404).json(subsonicFail(70, 'Song not found.'));
+
+    const bin = findExecutable('yt-dlp');
+    if (!bin) return res.status(501).json(subsonicFail(0, 'yt-dlp is not installed on the server.'));
+
+    const target = data.y || `ytsearch1:${data.t} ${data.a || ''} audio`;
+    const proc = spawn(bin, ['-f', '140/bestaudio[ext=m4a]/bestaudio/best', '--no-playlist', '--no-warnings', '-q', '-o', '-', target]);
+    const kill = () => { try { proc.kill('SIGKILL'); } catch (_) {} };
+    res.on('close', kill);
+
+    let started = false;
+    proc.stdout.once('data', () => {
+      started = true;
+      res.setHeader('Content-Type', 'audio/mp4');
+      res.setHeader('Cache-Control', 'no-store');
+    });
+    proc.stdout.pipe(res);
+    proc.on('error', () => { if (!res.headersSent) res.status(500).json(subsonicFail(0, 'stream failed')); else res.end(); });
+    proc.on('close', (code) => {
+      if (!started && code !== 0 && !res.headersSent) return res.status(502).json(subsonicFail(0, `yt-dlp exit ${code}`));
+      if (!res.writableEnded) res.end();
+    });
+  });
+
+  // Cover art is just a redirect to the catalogue image
+  app2.get('/getCoverArt', (req, res) => {
+    const id = req.query.id || '';
+    if (/^https?:\/\//i.test(id)) return res.redirect(id);
+    res.status(404).end();
+  });
+
+  // Endpoints clients call while browsing; answered so the UI stays happy
+  app2.get('/getAlbumList2', (_req, res) => res.json(subsonicOk({ albumList2: { album: [] } })));
+  app2.get('/getAlbumList', (_req, res) => res.json(subsonicOk({ albumList: { album: [] } })));
+  app2.get('/getArtists', (_req, res) => res.json(subsonicOk({ artists: { index: [] } })));
+  app2.get('/getPlaylists', (_req, res) => res.json(subsonicOk({ playlists: { playlist: [] } })));
+  app2.get('/getRandomSongs', async (req, res) => {
+    const seeds = ['top hits', 'pop', 'rock', 'hip hop', 'electronic', 'jazz'];
+    try {
+      const seed = seeds[Math.floor(Math.random() * seeds.length)];
+      const tracks = await catalogueSearch(seed, Math.min(30, parseInt(req.query.size, 10) || 20));
+      // shuffle
+      for (let i = tracks.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [tracks[i], tracks[j]] = [tracks[j], tracks[i]];
+      }
+      return res.json(subsonicOk({ randomSongs: { song: tracks.map(toSubsonicSong) } }));
+    } catch (err) {
+      return res.json(subsonicFail(0, err.message));
+    }
+  });
+  app2.get('/scrobble', (_req, res) => res.json(subsonicOk()));
+  app2.get('/getUser', (_req, res) =>
+    res.json(subsonicOk({ user: { username: 'solora', scrobblingEnabled: false, adminRole: false, settingsRole: false, downloadRole: false, uploadRole: false, playlistRole: false, coverArtRole: false, commentRole: false, podcastRole: false, shareRole: false, videoConversionRole: false } })));
+
+  return app2;
+}
+
+app.use('/rest', subsonicRoutes('rest'));
 
 app.listen(PORT, () => {
   console.log(`☀️  Solora running at http://localhost:${PORT}`);

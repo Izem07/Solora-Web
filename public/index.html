@@ -10,7 +10,7 @@
   <meta name="apple-mobile-web-app-title" content="Solora">
   <meta name="mobile-web-app-capable" content="yes">
   <link rel="manifest" href="manifest.json">
-  <title>Solora — Spotify inspector, downloader &amp; Navidrome sync</title>
+  <title>Solora — find, hear and keep music</title>
   <link rel="icon" type="image/jpeg" href="solora-icon.jpg">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -20,7 +20,7 @@
 <body>
 <div class="app">
 
-  <!-- ── Rail ─────────────────────────────────────────────── -->
+  <!-- ── Rail (sidebar on desktop, tab bar on phone) ─────── -->
   <aside class="rail">
     <div class="rail-brand">
       <img src="solora-icon.jpg" alt="" class="brand-mark">
@@ -31,10 +31,6 @@
       <button class="nav-item" data-view="find" type="button">
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17"/></svg>
         <span>Find</span>
-      </button>
-      <button class="nav-item" data-view="job" type="button">
-        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v9"/><path d="m6 8.5 4 4 4-4"/><path d="M3.5 16h13"/></svg>
-        <span>Job</span>
         <span class="nav-count" id="navJobCount" hidden></span>
       </button>
       <button class="nav-item" data-view="library" type="button">
@@ -54,40 +50,42 @@
     </div>
   </aside>
 
-  <!-- ── Workspace ────────────────────────────────────────── -->
+  <!-- ── Workspace ─────────────────────────────────────────── -->
   <main class="workspace">
 
-    <!-- ══ Find ══ -->
+    <!-- ══ Find — search, preview, download, sync in one place ══ -->
     <section class="view" id="view-find">
       <header class="view-head">
         <h1>Find</h1>
-        <p class="view-sub">Paste a Spotify link, or search iTunes, Deezer and YouTube — no account needed.</p>
+        <p class="view-sub">Search a song, hear it, then save it to Navidrome.</p>
       </header>
 
-      <div class="find-grid">
-        <div class="field-block">
-          <label class="field-label" for="urlInput">Spotify link</label>
-          <div class="field-row">
-            <input type="text" id="urlInput" placeholder="https://open.spotify.com/playlist/…" autocomplete="off" spellcheck="false">
-            <button id="inspectBtn" type="button" class="btn btn-primary">Inspect</button>
-          </div>
-        </div>
+      <div class="search-field">
+        <svg class="search-icon" viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="M13.5 13.5 17 17"/></svg>
+        <input type="text" id="spotifySearchInput" placeholder="Song, artist or album" autocomplete="off" enterkeyhint="search">
+        <button id="spotifySearchBtn" type="button" class="search-go" aria-label="Search">Search</button>
+      </div>
+      <span id="spotifySearchStatus" class="search-status"></span>
 
-        <div class="field-block">
-          <label class="field-label" for="spotifySearchInput">Or search</label>
-          <div class="field-row">
-            <input type="text" id="spotifySearchInput" placeholder="Song, artist or album" autocomplete="off">
-            <select id="searchSourceSelect" class="select" title="Where to search" aria-label="Search source"></select>
-            <button id="spotifySearchBtn" type="button" class="btn">Search</button>
-          </div>
-          <span id="spotifySearchStatus" class="search-status"></span>
-        </div>
+      <div class="link-row">
+        <input type="text" id="urlInput" placeholder="…or paste a Spotify playlist or track link" autocomplete="off" spellcheck="false">
+        <button id="inspectBtn" type="button" class="btn">Open link</button>
       </div>
 
       <div id="addTrackRow" class="add-track-row hidden">
         <input type="text" id="addTrackInput" placeholder="Add one more Spotify track link…" autocomplete="off" spellcheck="false">
         <button id="addTrackBtn" type="button" class="btn btn-sm">Add track</button>
       </div>
+
+      <!-- Active job, inline above the list -->
+      <section id="progressSection" class="job-card hidden">
+        <div class="job-top">
+          <span class="job-label">Working</span>
+          <button id="cancelBtn" class="btn btn-quiet btn-sm" type="button">Cancel</button>
+        </div>
+        <div class="job-status" id="progressStatusText">Processing…</div>
+        <div class="progress-track"><div id="progressBarFill" class="progress-fill"></div></div>
+      </section>
 
       <section id="collectionHeader" class="collection-header hidden"></section>
 
@@ -104,25 +102,9 @@
           <div class="empty-state">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
             <p>Nothing loaded yet</p>
-            <span>Paste a playlist or track link and press Inspect, or search for a song.</span>
+            <span>Search for a song, or paste a Spotify playlist link.</span>
           </div>
         </div>
-      </section>
-    </section>
-
-    <!-- ══ Job ══ -->
-    <section class="view hidden" id="view-job">
-      <header class="view-head">
-        <h1>Job</h1>
-        <p class="view-sub" id="jobSub">Nothing has been started yet. Downloads and syncs show their progress here.</p>
-      </header>
-
-      <section id="progressSection" class="progress-card hidden">
-        <div class="progress-top">
-          <span id="progressStatusText">Processing…</span>
-          <button id="cancelBtn" class="btn btn-sm btn-quiet" type="button">Cancel</button>
-        </div>
-        <div class="progress-track"><div id="progressBarFill" class="progress-fill"></div></div>
       </section>
 
       <section class="log-card">
@@ -141,7 +123,7 @@
     <section class="view hidden" id="view-library">
       <header class="view-head">
         <h1>Library</h1>
-        <p class="view-sub">Where synced tracks are written, and the Navidrome server that rescans them.</p>
+        <p class="view-sub">Where saved tracks go, and the Navidrome server that rescans them.</p>
       </header>
 
       <div class="card">
@@ -151,7 +133,7 @@
         </div>
         <div class="field-block">
           <label class="field-label" for="navidromeUrlInput">Server URL</label>
-          <input type="text" id="navidromeUrlInput" placeholder="http://192.168.1.10:4533" autocomplete="off" spellcheck="false">
+          <input type="text" id="navidromeUrlInput" placeholder="http://192.168.1.10:4533" autocomplete="off" spellcheck="false" inputmode="url">
         </div>
         <div class="field-row-2">
           <div class="field-block">
@@ -164,12 +146,22 @@
           </div>
         </div>
         <div class="field-block">
-          <label class="field-label" for="navidromeDirInput">Music directory on this machine</label>
+          <label class="field-label" for="navidromeDirInput">Music folder on this machine</label>
           <input type="text" id="navidromeDirInput" placeholder="/music  or  \\server\Music" autocomplete="off" spellcheck="false">
         </div>
         <div class="card-actions">
           <button type="button" id="testNavidromeBtn" class="btn">Test connection</button>
-          <span class="hint">Checked against Navidrome's Subsonic API before any job runs.</span>
+          <span class="hint">Checked against Navidrome before any job runs.</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Files in your music folder</h2>
+          <button type="button" id="refreshLibraryBtn" class="btn btn-quiet btn-sm">Refresh</button>
+        </div>
+        <div id="libraryList" class="library-list">
+          <p class="hint">Set the music folder above, then open this list to fix a song's tags.</p>
         </div>
       </div>
     </section>
@@ -203,8 +195,8 @@
       <div class="card">
         <div class="card-head"><h2>Access</h2></div>
         <div class="field-block">
-          <label class="field-label" for="serverUrl">Solora backend URL — leave empty when running locally</label>
-          <input type="text" id="serverUrl" placeholder="http://localhost:3000" autocomplete="off" spellcheck="false">
+          <label class="field-label" for="serverUrl">Solora backend URL — empty when running locally</label>
+          <input type="text" id="serverUrl" placeholder="http://localhost:3000" autocomplete="off" spellcheck="false" inputmode="url">
         </div>
         <div class="field-block">
           <label class="field-label" for="soloraAppPasswordInput">App password (SOLORA_PASSWORD)</label>
@@ -214,7 +206,7 @@
 
       <div class="card">
         <div class="card-head"><h2>Optional Spotify search</h2></div>
-        <p class="card-note">Search already works through iTunes, Deezer and YouTube. Add a Spotify developer app only if you want the Spotify source in the dropdown.</p>
+        <p class="card-note">Search already works through iTunes, Deezer and YouTube. Add a Spotify developer app only if you want Spotify added as another source.</p>
         <div class="field-row-2">
           <div class="field-block">
             <label class="field-label" for="spotifyClientIdInput">Client ID</label>
@@ -239,13 +231,37 @@
   </main>
 </div>
 
-<!-- ── Batch bar ─────────────────────────────────────────── -->
-<div id="floatingActionBar" class="batch-bar hidden">
-  <div class="batch-inner">
-    <span class="batch-count" id="floatingSelectedText">0 tracks selected</span>
-    <div class="batch-actions">
-      <button id="downloadSelectedZipBtn" class="btn" type="button">Download ZIP</button>
-      <button id="sendToNavidromeBtn" class="btn btn-primary" type="button">Send to Navidrome</button>
+<!-- ── Dock: player + batch actions, above the tab bar ───── -->
+<div class="dock">
+  <div id="playerBar" class="player-bar hidden">
+    <img id="playerArt" class="player-art" alt="">
+    <div class="player-meta">
+      <div id="playerTitle" class="player-title">—</div>
+      <div id="playerSub" class="player-sub">Preview</div>
+    </div>
+    <div class="player-modes" role="group" aria-label="How much to play">
+      <button id="playerMode30" class="mode-btn" type="button" title="Play the 30 second preview">30s</button>
+      <button id="playerModeFull" class="mode-btn" type="button" title="Play the whole song">Full</button>
+    </div>
+    <button id="playerToggle" class="player-toggle" type="button" aria-label="Play">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.5 15 10l-8 5.5z" fill="currentColor" stroke="none"/></svg>
+    </button>
+    <div class="player-track"><div id="playerFill"></div></div>
+  </div>
+
+  <div id="floatingActionBar" class="batch-bar hidden">
+    <div class="batch-inner">
+      <span class="batch-count" id="floatingSelectedText">0 tracks selected</span>
+      <div class="batch-actions">
+        <button id="downloadSelectedZipBtn" class="btn" type="button">
+          <span class="btn-title">Download files</span>
+          <span class="btn-sub">to this device as a ZIP</span>
+        </button>
+        <button id="sendToNavidromeBtn" class="btn btn-primary" type="button">
+          <span class="btn-title">Save to Navidrome</span>
+          <span class="btn-sub">into your music library</span>
+        </button>
+      </div>
     </div>
   </div>
 </div>
@@ -254,6 +270,38 @@
   <span id="toastMessage" class="toast-message"></span>
   <button id="toastClose" class="toast-close" type="button" aria-label="Dismiss">&times;</button>
 </div>
+
+
+<dialog id="tagDialog" class="sheet">
+  <h3 id="tagDialogTitle">Edit tags</h3>
+  <p class="sheet-note" id="tagDialogFile"></p>
+
+  <div class="field-block">
+    <label class="field-label" for="tagTitle">Title</label>
+    <input type="text" id="tagTitle" autocomplete="off">
+  </div>
+  <div class="field-block">
+    <label class="field-label" for="tagArtist">Artist</label>
+    <input type="text" id="tagArtist" autocomplete="off">
+  </div>
+  <div class="field-row-2">
+    <div class="field-block">
+      <label class="field-label" for="tagAlbum">Album</label>
+      <input type="text" id="tagAlbum" autocomplete="off">
+    </div>
+    <div class="field-block">
+      <label class="field-label" for="tagYear">Year</label>
+      <input type="text" id="tagYear" inputmode="numeric" autocomplete="off">
+    </div>
+  </div>
+
+  <div id="tagSuggest" class="tag-suggest hidden"></div>
+
+  <div class="sheet-actions">
+    <button type="button" id="tagAutofill" class="btn btn-quiet">Look up from the web</button>
+    <button type="button" id="tagSave" class="btn btn-primary">Save</button>
+  </div>
+</dialog>
 
 <script src="app.js"></script>
 </body>

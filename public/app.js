@@ -90,10 +90,11 @@ const ICONS = {
 // ─────────────────────────────────────────────────
 // Views — side rail + one workspace
 // ─────────────────────────────────────────────────
-const VIEWS = ['find', 'job', 'library', 'settings'];
+const VIEWS = ['find', 'library', 'settings'];
 let currentView = 'find';
 
 function showView(name) {
+  if (name === 'job') name = 'find'; // the job panel now lives inside Find
   if (!VIEWS.includes(name)) name = 'find';
   currentView = name;
   VIEWS.forEach(v => {
@@ -799,6 +800,8 @@ function renderSearchResults(data, base) {
   selectionToolbar.classList.add('hidden');
 
   const tracks = data.tracks || [];
+  currentTracks = tracks;
+  selectedTrackIds.clear();
   if (!tracks.length) {
     trackList.innerHTML = `<div class="placeholder">No tracks matched "${escapeHtml(data.query || '')}".</div>`;
     return;
@@ -832,19 +835,12 @@ function renderSearchResults(data, base) {
       <div class="track-actions">
         <div class="track-right">
           <span class="track-duration">${formatDuration(track.durationMs)}</span>
-          <div class="track-btn-row">
-            <button class="btn-track-add${isAdded ? ' added' : ''}" data-id="${escapeHtml(track.id)}" title="${isAdded ? 'Already in the current list' : 'Add this track to the current list'}">
-              ${isAdded ? '✓ Added' : '+ Add'}
-            </button>
-            <button class="btn-play-action${bridgeCfg.enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
-            <button class="btn-download-action">Download MP3</button>
-            <button class="btn-send-nav" title="Sync to Navidrome">${ICONS.sendNav}</button>
-          </div>
+          <button class="btn-play-action" data-id="${escapeHtml(track.id)}" title="Play a preview" aria-label="Play a preview">${ICONS.play}</button>
         </div>
       </div>
     `;
 
-    const addBtn = card.querySelector('.btn-track-add');
+    const addBtn = null; // rows are selection-driven now
     addBtn.addEventListener('click', e => {
       e.stopPropagation();
       if (currentTracks.some(t => t.id === track.id)) {
@@ -864,17 +860,13 @@ function renderSearchResults(data, base) {
     const playBtn = card.querySelector('.btn-play-action');
     playBtn.addEventListener('click', e => {
       e.stopPropagation();
-      toggleBridgePlayback(card, track);
+      playPreview(track);
     });
-
-    card.querySelector('.btn-download-action').addEventListener('click', e => {
-      e.stopPropagation();
-      triggerOnDemandDownload(track, card, base);
-    });
-
-    card.querySelector('.btn-send-nav').addEventListener('click', e => {
-      e.stopPropagation();
-      triggerSingleNavidrome(track, card, base);
+    card.addEventListener('click', e => {
+      if (e.target.closest('button, input, a')) return;
+      toggleTrackSelection(track.id, !selectedTrackIds.has(track.id));
+      const box = card.querySelector('.track-select-box');
+      if (box) box.checked = selectedTrackIds.has(track.id);
     });
 
     trackList.appendChild(card);
@@ -920,15 +912,7 @@ function appendTrackCard(track, base) {
           <div class="track-progress-bar"><div class="track-progress-fill" id="tp-${track.id}"></div></div>
         </div>
         <span class="track-duration">${formatDuration(track.durationMs)}</span>
-        <div class="track-btn-row">
-          <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
-            ${isSentToNav ? ICONS.check : ICONS.sendNav}
-          </button>
-          <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
-          <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
-            ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
-          </button>
-        </div>
+        <button class="btn-play-action" data-id="${escapeHtml(track.id)}" title="Play a preview" aria-label="Play a preview">${ICONS.play}</button>
       </div>
     </div>
   `;
@@ -936,25 +920,16 @@ function appendTrackCard(track, base) {
   card.querySelector('.track-select-box').addEventListener('change', e => {
     toggleTrackSelection(track.id, e.target.checked);
   });
-  card.querySelector('.btn-download-action').addEventListener('click', e => {
-    e.stopPropagation();
-    if (downloadedTrackIds.has(track.id)) {
-      if (!confirm(`"${track.title}" was already downloaded. Download again?`)) return;
-    }
-    triggerOnDemandDownload(track, card, base);
-  });
-  card.querySelector('.btn-send-nav').addEventListener('click', e => {
-    e.stopPropagation();
-    const navidromeSentIds = JSON.parse(localStorage.getItem('solora_navidrome_sent') || '[]');
-    if (navidromeSentIds.includes(track.id)) {
-      if (!confirm(`"${track.title}" was already sent to Navidrome. Send again?`)) return;
-    }
-    triggerSingleNavidrome(track, card, base);
-  });
 
   card.querySelector('.btn-play-action')?.addEventListener('click', e => {
     e.stopPropagation();
-    toggleBridgePlayback(card, track);
+    playPreview(track);
+  });
+  card.addEventListener('click', e => {
+    if (e.target.closest('button, input, a')) return;
+    toggleTrackSelection(track.id, !selectedTrackIds.has(track.id));
+    const box = card.querySelector('.track-select-box');
+    if (box) box.checked = selectedTrackIds.has(track.id);
   });
 
   // Flash the new card so the user sees it was added
@@ -1027,15 +1002,7 @@ function renderMetadata(data, base) {
             <div class="track-progress-bar"><div class="track-progress-fill" id="tp-${track.id}"></div></div>
           </div>
           <span class="track-duration">${formatDuration(track.durationMs)}</span>
-          <div class="track-btn-row">
-            <button class="btn-send-nav${isSentToNav ? ' sent' : ''}" title="${isSentToNav ? 'Sent to Navidrome — click to send again' : 'Send to Navidrome'}">
-              ${isSentToNav ? ICONS.check : ICONS.sendNav}
-            </button>
-            <button class="btn-play-action${getBridgeConfig().enabled ? '' : ' hidden'}" data-id="${escapeHtml(track.id)}" title="Stream via Bridge">${ICONS.play}</button>
-            <button class="btn-download-action${isDownloaded ? ' downloaded' : ''}">
-              ${isDownloaded ? '✓ Downloaded' : 'Download MP3'}
-            </button>
-          </div>
+          <button class="btn-play-action" data-id="${escapeHtml(track.id)}" title="Play a preview" aria-label="Play a preview">${ICONS.play}</button>
         </div>
       </div>
     `;
@@ -1044,26 +1011,9 @@ function renderMetadata(data, base) {
       toggleTrackSelection(track.id, e.target.checked);
     });
 
-    card.querySelector('.btn-download-action').addEventListener('click', e => {
-      e.stopPropagation();
-      if (downloadedTrackIds.has(track.id)) {
-        if (!confirm(`"${track.title}" was already downloaded. Download again?`)) return;
-      }
-      triggerOnDemandDownload(track, card, base);
-    });
-
-    card.querySelector('.btn-send-nav').addEventListener('click', e => {
-      e.stopPropagation();
-      const navidromeSentIds = JSON.parse(localStorage.getItem('solora_navidrome_sent') || '[]');
-      if (navidromeSentIds.includes(track.id)) {
-        if (!confirm(`"${track.title}" was already sent to Navidrome. Send again?`)) return;
-      }
-      triggerSingleNavidrome(track, card, base);
-    });
-
     card.querySelector('.btn-play-action')?.addEventListener('click', e => {
       e.stopPropagation();
-      toggleBridgePlayback(card, track);
+      playPreview(track);
     });
 
     trackList.appendChild(card);
@@ -1714,3 +1664,298 @@ loadServerConfig();
 }
 
 loadServerConfig();
+
+// ─────────────────────────────────────────────────
+// Preview player — 30s catalogue preview, or the whole song streamed live
+// ─────────────────────────────────────────────────
+const previewAudio = new Audio();
+previewAudio.preload = 'none';
+
+const playerBar    = document.getElementById('playerBar');
+const playerArt    = document.getElementById('playerArt');
+const playerTitle  = document.getElementById('playerTitle');
+const playerSub    = document.getElementById('playerSub');
+const playerFill   = document.getElementById('playerFill');
+const playerToggle = document.getElementById('playerToggle');
+const playerMode30 = document.getElementById('playerMode30');
+const playerModeFull = document.getElementById('playerModeFull');
+
+let playerTrack = null;
+let playerMode = '30';
+let playerLoadingTimer = null;
+
+function streamUrlFor(track) {
+  const params = new URLSearchParams({
+    title: track.title || '',
+    artist: track.artist || '',
+    youtubeUrl: track.youtubeUrl || '',
+  });
+  return `${getBaseUrl() || ''}/api/stream?${params}`;
+}
+
+function canPreview30(track) { return !!(track && track.previewUrl); }
+function canPlayFull(track)  { return !!(track && (track.youtubeUrl || track.title)); }
+
+function paintPlayer() {
+  if (!playerBar) return;
+  if (!playerTrack) { playerBar.classList.add('hidden'); return; }
+
+  playerBar.classList.remove('hidden');
+  if (playerArt) playerArt.src = playerTrack.coverArt || 'solora-icon.jpg';
+  if (playerTitle) playerTitle.textContent = playerTrack.title || 'Unknown title';
+  if (playerSub) {
+    playerSub.textContent = playerMode === '30'
+      ? '30 second preview'
+      : 'Full song · streamed live';
+  }
+  if (playerMode30) {
+    playerMode30.disabled = !canPreview30(playerTrack);
+    playerMode30.setAttribute('aria-pressed', playerMode === '30' ? 'true' : 'false');
+  }
+  if (playerModeFull) {
+    playerModeFull.disabled = !canPlayFull(playerTrack);
+    playerModeFull.setAttribute('aria-pressed', playerMode === 'full' ? 'true' : 'false');
+  }
+  if (playerToggle) {
+    playerToggle.innerHTML = previewAudio.paused ? ICONS.play : ICONS.pause;
+    playerToggle.setAttribute('aria-label', previewAudio.paused ? 'Play' : 'Pause');
+  }
+  document.querySelectorAll('.btn-play-action').forEach(b => {
+    const on = playerTrack && b.dataset.id === playerTrack.id && !previewAudio.paused;
+    b.classList.toggle('playing', !!on);
+  });
+}
+
+function loadPlayerSource() {
+  if (!playerTrack) return;
+  const use30 = playerMode === '30' && canPreview30(playerTrack);
+  if (playerMode === '30' && !use30) playerMode = canPlayFull(playerTrack) ? 'full' : '30';
+
+  previewAudio.src = use30 ? playerTrack.previewUrl : streamUrlFor(playerTrack);
+  previewAudio.currentTime = 0;
+}
+
+function playPreview(track, mode) {
+  if (!track || !playerBar) return;
+  const wanted = mode || (canPreview30(track) ? '30' : 'full');
+
+  // tapping the same row's play button toggles
+  if (playerTrack && playerTrack.id === track.id && !mode) {
+    if (previewAudio.paused) previewAudio.play().catch(showPlayerError);
+    else previewAudio.pause();
+    paintPlayer();
+    return;
+  }
+
+  playerTrack = track;
+  playerMode = wanted;
+  loadPlayerSource();
+  paintPlayer();
+
+  if (playerMode === 'full') {
+    if (playerSub) playerSub.textContent = 'Starting the stream…';
+    clearTimeout(playerLoadingTimer);
+    playerLoadingTimer = setTimeout(() => {
+      if (previewAudio.readyState < 2 && playerSub) playerSub.textContent = 'Finding the song…';
+    }, 1800);
+  }
+
+  previewAudio.play().catch(err => {
+    showPlayerError(err);
+    paintPlayer();
+  });
+}
+
+function showPlayerError(err) {
+  logActivity(`[Preview] ${err?.message || 'Playback failed'}`);
+  if (playerSub) playerSub.textContent = 'Could not play this one';
+}
+
+previewAudio.addEventListener('timeupdate', () => {
+  if (!playerFill) return;
+  if (previewAudio.duration && isFinite(previewAudio.duration)) {
+    playerFill.style.width = `${(previewAudio.currentTime / previewAudio.duration) * 100}%`;
+  }
+});
+previewAudio.addEventListener('playing', () => { clearTimeout(playerLoadingTimer); paintPlayer(); });
+previewAudio.addEventListener('pause', paintPlayer);
+previewAudio.addEventListener('ended', () => { if (playerFill) playerFill.style.width = '0%'; paintPlayer(); });
+
+playerToggle?.addEventListener('click', () => {
+  if (!playerTrack) return;
+  if (!previewAudio.src) loadPlayerSource();
+  if (previewAudio.paused) previewAudio.play().catch(showPlayerError);
+  else previewAudio.pause();
+  paintPlayer();
+});
+
+playerMode30?.addEventListener('click', () => {
+  if (!playerTrack || !canPreview30(playerTrack)) return;
+  playerMode = '30';
+  loadPlayerSource();
+  previewAudio.play().catch(showPlayerError);
+  paintPlayer();
+});
+
+playerModeFull?.addEventListener('click', () => {
+  if (!playerTrack || !canPlayFull(playerTrack)) return;
+  playerMode = 'full';
+  loadPlayerSource();
+  previewAudio.play().catch(showPlayerError);
+  paintPlayer();
+});
+
+// ─────────────────────────────────────────────────
+// Library files — list, and fix a song's tags
+// ─────────────────────────────────────────────────
+const libraryList   = document.getElementById('libraryList');
+const refreshLibraryBtn = document.getElementById('refreshLibraryBtn');
+const tagDialog     = document.getElementById('tagDialog');
+const tagTitle      = document.getElementById('tagTitle');
+const tagArtist     = document.getElementById('tagArtist');
+const tagAlbum      = document.getElementById('tagAlbum');
+const tagYear       = document.getElementById('tagYear');
+const tagDialogFile = document.getElementById('tagDialogFile');
+const tagAutofill   = document.getElementById('tagAutofill');
+const tagSave       = document.getElementById('tagSave');
+const tagSuggest    = document.getElementById('tagSuggest');
+
+let libraryFiles = [];
+let editingFile = null;
+
+function libraryDir() {
+  return (navidromeDirInput?.value || localStorage.getItem('solora_navidrome_dir') || '').trim();
+}
+
+function formatBytes(n) {
+  if (!n) return '';
+  const mb = n / 1048576;
+  return mb >= 1 ? `${mb.toFixed(1)} MB` : `${Math.round(n / 1024)} KB`;
+}
+
+async function loadLibraryFiles() {
+  if (!libraryList) return;
+  const dir = libraryDir();
+  if (!dir) {
+    libraryList.innerHTML = '<p class="hint">Set the music folder above, then open this list to fix a song\'s tags.</p>';
+    return;
+  }
+
+  libraryList.innerHTML = '<p class="hint">Reading your music folder…</p>';
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library?dir=${encodeURIComponent(dir)}`);
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+
+    libraryFiles = data.files || [];
+    if (!libraryFiles.length) {
+      libraryList.innerHTML = '<p class="hint">No audio files in that folder yet.</p>';
+      return;
+    }
+
+    libraryList.innerHTML = '';
+    libraryFiles.forEach(file => {
+      const row = document.createElement('div');
+      row.className = 'library-row';
+      const t = file.tags || {};
+      row.innerHTML = `
+        <div class="library-name">
+          <div class="library-title">${escapeHtml(t.title || file.name)}</div>
+          <div class="library-meta">${escapeHtml([t.artist, t.album, t.year].filter(Boolean).join(' · ') || 'no tags')}</div>
+        </div>
+        <span class="library-size">${formatBytes(file.size)}</span>
+        <button class="btn btn-quiet btn-sm" type="button">Fix</button>
+      `;
+      row.querySelector('button').addEventListener('click', () => openTagDialog(file));
+      libraryList.appendChild(row);
+    });
+  } catch (err) {
+    libraryList.innerHTML = `<p class="hint" style="color:var(--red)">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function openTagDialog(file) {
+  if (!tagDialog) return;
+  editingFile = file;
+  const t = file.tags || {};
+  tagDialogFile.textContent = file.name;
+  tagTitle.value = t.title || '';
+  tagArtist.value = t.artist || '';
+  tagAlbum.value = t.album || '';
+  tagYear.value = t.year || '';
+  tagSuggest.classList.add('hidden');
+  tagSuggest.innerHTML = '';
+  tagDialog.showModal();
+}
+
+tagAutofill?.addEventListener('click', async () => {
+  const q = [tagTitle.value, tagArtist.value].filter(Boolean).join(' ').trim();
+  if (!q) { showToast('Add a title or artist first, then look it up.'); return; }
+
+  tagAutofill.disabled = true;
+  tagAutofill.textContent = 'Looking up…';
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/find?title=${encodeURIComponent(tagTitle.value)}&artist=${encodeURIComponent(tagArtist.value)}`);
+    const data = await res.json();
+    const matches = data.matches || [];
+    if (!matches.length) { showToast('No match found for that name.'); return; }
+
+    tagSuggest.classList.remove('hidden');
+    tagSuggest.innerHTML = '';
+    matches.forEach(m => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = `${m.title} — ${m.artist}${m.album ? ' · ' + m.album : ''}${m.year ? ' · ' + m.year : ''}`;
+      b.addEventListener('click', () => {
+        tagTitle.value = m.title || '';
+        tagArtist.value = m.artist || '';
+        tagAlbum.value = m.album || '';
+        tagYear.value = m.year || '';
+        tagSuggest.classList.add('hidden');
+        showToast('Filled from the lookup — press Save to write it.');
+      });
+      tagSuggest.appendChild(b);
+    });
+  } catch (err) {
+    showToast(`Lookup failed: ${err.message}`);
+  } finally {
+    tagAutofill.disabled = false;
+    tagAutofill.textContent = 'Look up from the web';
+  }
+});
+
+tagSave?.addEventListener('click', async () => {
+  if (!editingFile) return;
+  tagSave.disabled = true;
+  try {
+    const res = await apiFetch(`${getBaseUrl() || ''}/api/library/tags`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dir: libraryDir(),
+        name: editingFile.name,
+        title: tagTitle.value,
+        artist: tagArtist.value,
+        album: tagAlbum.value,
+        year: tagYear.value,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || data.error) throw new Error(data.error || `Server ${res.status}`);
+    editingFile.tags = data.tags;
+    tagDialog.close();
+    showToast(`Saved tags for ${data.tags.title || editingFile.name}`);
+    loadLibraryFiles();
+  } catch (err) {
+    showToast(`Could not save: ${err.message}`);
+  } finally {
+    tagSave.disabled = false;
+  }
+});
+
+refreshLibraryBtn?.addEventListener('click', loadLibraryFiles);
+
+// load the file list when the Library view opens
+document.querySelector('.nav-item[data-view="library"]')?.addEventListener('click', () => {
+  setTimeout(loadLibraryFiles, 50);
+});

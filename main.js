@@ -831,45 +831,21 @@ function downloadWithSpotdl(trackInfo, targetDir, activeProcesses) {
 // Falls back to spotdl if yt-dlp produces no file.
 // Returns: { mp3Path }
 // ─────────────────────────────────────────────
-function downloadTrackWithYtDlp(trackInfo, targetDir, activeProcesses, onProgress) {
-  return new Promise(async (resolve, reject) => {
-    const title   = (trackInfo.title  || 'Unknown Title').trim();
-    const artist  = (trackInfo.artist || 'Unknown Artist').trim();
-    const subtitle = trackInfo.subtitle || '';
-    const album   = trackInfo.album   || '';
-    const year    = trackInfo.year    || '';
-    const coverArt = trackInfo.coverArt || '';
+function probeDurationMs(file) {
+  return new Promise(resolve => {
+    const bin = findExecutable('ffprobe');
+    if (!bin) return resolve(0);
+    const p = spawn(bin, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file]);
+    let out = '';
+    p.stdout.on('data', d => { out += d.toString(); });
+    p.on('close', () => resolve(Math.round(parseFloat(out) * 1000) || 0));
+    p.on('error', () => resolve(0));
+  });
+}
 
-    // Sanitize for Windows filenames
-    const sanitize = s => s.replace(/[\/\\?%*:|"<>]/g, '').trim();
-    let cleanTitle  = sanitize(title) || 'Unknown Title';
-    const cleanArtist = sanitize(artist);
-
-    // Remove trailing artist if present in the title (e.g. "Song - Artist" or "Song -Artist")
-    if (cleanArtist) {
-      const artistPattern = new RegExp(`\\s*-\\s*${cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
-      cleanTitle = cleanTitle.replace(artistPattern, '').trim() || cleanTitle;
-    }
-
-    const baseName    = cleanTitle;
-
-    // Detect podcast episodes by spotifyUrl or explicit flag
-    const isEpisode = !!(trackInfo.isEpisode || (trackInfo.spotifyUrl || '').includes('/episode/'));
-    // If the track came from a YouTube search result, download that exact
-    // video instead of searching once more (faster + no wrong matches).
-    const directUrl = trackInfo.youtubeUrl || '';
-    const searchQuery = directUrl || (isEpisode
-      ? `ytsearch1:${cleanTitle} ${cleanArtist}`
-      : `ytsearch1:${cleanTitle} ${cleanArtist} audio`);
-
-    // Use native path separators — yt-dlp handles them fine on Windows
-    const outputTemplate = path.join(targetDir, `${baseName}.%(ext)s`);
-    const finalMp3Path   = path.join(targetDir, `${baseName}.mp3`);
-
-    // Build yt-dlp args — use cookies.txt if present (fixes YouTube bot-detection)
-    const cookiesPath = path.join(__dirname, 'cookies.txt');
-    const hasCookies  = fs.existsSync(cookiesPath);
-
+// One yt-dlp attempt against a single target (a video URL or a ytsearch query).
+function runYtDlpAttempt(target, { outputTemplate, cookiesPath, hasCookies, activeProcesses, onProgress }) {
+  return new Promise((resolve) => {
     const args = [
       '--extract-audio',
       '--audio-format', 'mp3',
@@ -881,140 +857,151 @@ function downloadTrackWithYtDlp(trackInfo, targetDir, activeProcesses, onProgres
       ...(hasCookies ? ['--cookies', cookiesPath] : []),
       ...(findExecutable('ffmpeg') ? ['--ffmpeg-location', path.dirname(findExecutable('ffmpeg'))] : []),
       '-o', outputTemplate,
-      searchQuery
+      target,
     ];
 
-    console.log(`[yt-dlp] Searching: ${searchQuery}`);
-    if (!findExecutable('yt-dlp')) {
-      return reject(new Error('yt-dlp is not installed. Install it and restart Solora (e.g. winget install yt-dlp, or pip install -U yt-dlp).'));
-    }
+    console.log(`[yt-dlp] Trying: ${target}`);
     const proc = spawn(toolBin('yt-dlp'), args);
     if (activeProcesses) activeProcesses.push(proc);
 
     let stderr = '';
-    let stdout = '';
-
     proc.stdout.on('data', d => {
       const chunk = d.toString();
-      stdout += chunk;
-      // Parse download progress lines like: [download]  46.0% of 4.32MiB ...
-      const lines = chunk.split('\n');
-      for (const line of lines) {
-        const pctMatch = line.match(/\[download\]\s+([\d.]+)%/);
-        if (pctMatch && onProgress) {
-          onProgress(parseFloat(pctMatch[1]));
-        }
+      for (const line of chunk.split('\n')) {
+        const pct = line.match(/\[download\]\s+([\d.]+)%/);
+        if (pct && onProgress) onProgress(parseFloat(pct[1]));
       }
     });
-
     proc.stderr.on('data', d => { stderr += d.toString(); });
 
-    proc.on('close', async (code, signal) => {
+    const finish = (result) => {
       if (activeProcesses) {
-        const idx = activeProcesses.indexOf(proc);
-        if (idx !== -1) activeProcesses.splice(idx, 1);
+        const i = activeProcesses.indexOf(proc);
+        if (i !== -1) activeProcesses.splice(i, 1);
       }
+      resolve(result);
+    };
 
-      if (signal) {
-        return reject(new Error(`yt-dlp killed by signal ${signal}`));
-      }
-
+    proc.on('close', (code, signal) => {
+      if (signal) return finish({ ok: false, error: `killed by signal ${signal}` });
       if (code !== 0) {
-        const errMsg = stderr.slice(-300).trim() || stdout.slice(-300).trim() || 'Unknown error';
-        if (isEpisode) {
-          return reject(new Error(`yt-dlp failed: ${errMsg.split('\n')[0]}`));
-        }
-        console.warn(`[yt-dlp] Exited ${code}: ${errMsg} — trying spotdl fallback`);
-        try {
-          const result = await downloadWithSpotdl(trackInfo, targetDir, activeProcesses);
-          return resolve({ mp3Path: result.mp3Path, usedSpotdl: true });
-        } catch (spotErr) {
-          console.warn(`[spotdl] Fallback also failed: ${spotErr.message}`);
-          return reject(new Error(`yt-dlp (${errMsg.split('\n')[0]}) and spotdl (${spotErr.message.split('\n')[0]}) both failed`));
-        }
+        return finish({ ok: false, error: (stderr.slice(-220).trim().split('\n')[0]) || `exit ${code}` });
       }
-
-      // Scan the target dir for the actual output file — yt-dlp may sanitize
-      // the filename differently from our baseName prediction.
-      let foundMp3 = null;
+      let found = '';
       try {
-        const files = fs.readdirSync(targetDir);
-        // Prefer exact match, then any new MP3 in the dir
-        const mp3s = files.filter(f => f.toLowerCase().endsWith('.mp3'));
-        if (mp3s.length > 0) {
-          // Pick the one most similar to baseName, fallback to first
-          const exact = mp3s.find(f => f.toLowerCase().startsWith(cleanTitle.toLowerCase()));
-          foundMp3 = path.join(targetDir, exact || mp3s[0]);
-        }
+        const dir = path.dirname(outputTemplate);
+        const files = fs.readdirSync(dir).filter(f => f.toLowerCase().endsWith('.mp3'));
+        found = files.length ? path.join(dir, files[0]) : '';
       } catch (_) {}
-
-      if (!foundMp3) {
-        if (isEpisode) {
-          return reject(new Error('yt-dlp produced no audio file for episode'));
-        }
-        console.warn(`[yt-dlp] No MP3 found in ${targetDir} — trying spotdl fallback`);
-        try {
-          const result = await downloadWithSpotdl(trackInfo, targetDir, activeProcesses);
-          return resolve({ mp3Path: result.mp3Path, usedSpotdl: true });
-        } catch (spotErr) {
-          console.warn(`[spotdl] Fallback also failed: ${spotErr.message}`);
-          return reject(new Error(`yt-dlp and spotdl both failed. yt-dlp: no file produced. spotdl: ${spotErr.message}`));
-        }
-      }
-
-      const finalMp3Path = foundMp3;
-
-      // Tag the MP3 with Spotify metadata
-      try {
-        const tags = {
-          title,
-          artist,
-          album: album || title,
-        };
-        if (year)     tags.year    = year;
-        if (subtitle) tags.comment = { language: 'eng', text: subtitle };
-
-        if (coverArt) {
-          try {
-            const hdCoverArt = upgradeSpotifyCoverUrl(coverArt);
-            const imgRes = await fetch(hdCoverArt);
-            if (imgRes.ok) {
-              const imgBuf = Buffer.from(await imgRes.arrayBuffer());
-              tags.image = {
-                mime: 'image/jpeg',
-                type: { id: 3, name: 'front cover' },
-                description: 'Cover',
-                imageBuffer: imgBuf
-              };
-            }
-          } catch (imgErr) {
-            console.warn(`[Solora] Cover fetch failed for "${title}":`, imgErr.message);
-          }
-        }
-
-        NodeID3.write(tags, finalMp3Path);
-        console.log(`[yt-dlp] ✓ Tagged: ${path.basename(finalMp3Path)}`);
-      } catch (tagErr) {
-        console.warn(`[Solora] Tagging error for "${title}":`, tagErr.message);
-      }
-
-      resolve({ mp3Path: finalMp3Path, usedSpotdl: false });
+      if (!found) return finish({ ok: false, error: 'yt-dlp produced no MP3' });
+      finish({ ok: true, mp3Path: found });
     });
 
-    proc.on('error', async (err) => {
-      if (activeProcesses) {
-        const idx = activeProcesses.indexOf(proc);
-        if (idx !== -1) activeProcesses.splice(idx, 1);
-      }
-      console.warn(`[yt-dlp] Spawn failed: ${err.message} — trying spotdl fallback`);
-      try {
-        const result = await downloadWithSpotdl(trackInfo, targetDir, activeProcesses);
-        return resolve({ mp3Path: result.mp3Path, usedSpotdl: true });
-      } catch (spotErr) {
-        reject(new Error(`yt-dlp spawn failed (${err.message}) and spotdl also failed (${spotErr.message})`));
-      }
-    });
+    proc.on('error', err => finish({ ok: false, error: err.message }));
   });
+}
+
+// Download one track. Tries each candidate source in order, so a failure on one
+// version falls through to the next instead of giving up, then checks the
+// result against the duration the catalogue reported.
+async function downloadTrackWithYtDlp(trackInfo, targetDir, activeProcesses, onProgress) {
+  const title    = (trackInfo.title  || 'Unknown Title').trim();
+  const artist   = (trackInfo.artist || 'Unknown Artist').trim();
+  const subtitle = trackInfo.subtitle || '';
+  const album    = trackInfo.album    || '';
+  const year     = trackInfo.year     || '';
+  const coverArt = trackInfo.coverArt || '';
+
+  const sanitize = (v) => v.replace(/[\/\?%*:|"<>]/g, '').trim();
+  const cleanArtist = sanitize(artist);
+  let cleanTitle = sanitize(title) || 'Unknown Title';
+  if (cleanArtist) {
+    const artistPattern = new RegExp(`\\s*-\\s*${cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
+    cleanTitle = cleanTitle.replace(artistPattern, '').trim() || cleanTitle;
+  }
+
+  if (!findExecutable('yt-dlp')) {
+    throw new Error('yt-dlp is not installed on the server. Install it (winget install yt-dlp) and restart Solora.');
+  }
+
+  const isEpisode = !!(trackInfo.isEpisode || (trackInfo.spotifyUrl || '').includes('/episode/'));
+  const outputTemplate = path.join(targetDir, `${cleanTitle}.%(ext)s`);
+  const cookiesPath = path.join(__dirname, 'cookies.txt');
+  const hasCookies = fs.existsSync(cookiesPath);
+
+  // Ranked candidates: the exact video we already found, then progressively
+  // looser searches.
+  const candidates = [];
+  if (trackInfo.youtubeUrl) candidates.push(trackInfo.youtubeUrl);
+  candidates.push(isEpisode
+    ? `ytsearch1:${cleanTitle} ${cleanArtist}`
+    : `ytsearch1:${cleanTitle} ${cleanArtist} audio`);
+  if (!isEpisode) candidates.push(`ytsearch1:${cleanTitle} ${cleanArtist}`);
+
+  const attempts = [];
+  let mp3Path = '';
+  let usedSource = '';
+
+  for (const target of candidates) {
+    const result = await runYtDlpAttempt(target, { outputTemplate, cookiesPath, hasCookies, activeProcesses, onProgress });
+    if (result.ok) {
+      mp3Path = result.mp3Path;
+      usedSource = target.startsWith('http') ? 'youtube (exact match)' : 'youtube search';
+      break;
+    }
+    attempts.push(result.error);
+    console.warn(`[yt-dlp] Candidate failed (${target}): ${result.error}`);
+  }
+
+  // Last resort: spotdl (needs a Spotify URL)
+  if (!mp3Path && !isEpisode && trackInfo.spotifyUrl) {
+    console.warn('[yt-dlp] All yt-dlp candidates failed — trying spotdl');
+    try {
+      const res = await downloadWithSpotdl(trackInfo, targetDir, activeProcesses);
+      mp3Path = res.mp3Path;
+      usedSource = 'spotdl';
+    } catch (spotErr) {
+      attempts.push(`spotdl: ${spotErr.message}`);
+    }
+  }
+
+  if (!mp3Path || !fs.existsSync(mp3Path)) {
+    throw new Error(`No source produced audio. Tried ${attempts.length} candidate(s): ${attempts.slice(0, 2).join(' | ')}`);
+  }
+
+  // Tag it
+  try {
+    const tags = { title, artist, album: album || title };
+    if (year) tags.year = year;
+    if (subtitle) tags.comment = { language: 'eng', text: subtitle };
+    if (coverArt) {
+      try {
+        const imgRes = await fetch(upgradeSpotifyCoverUrl(coverArt));
+        if (imgRes.ok) {
+          tags.image = {
+            mime: 'image/jpeg',
+            type: { id: 3, name: 'front cover' },
+            description: 'Cover',
+            imageBuffer: Buffer.from(await imgRes.arrayBuffer()),
+          };
+        }
+      } catch (_) { /* cover is optional */ }
+    }
+    NodeID3.write(tags, mp3Path);
+  } catch (tagErr) {
+    console.warn(`[Solora] Tagging error for "${title}":`, tagErr.message);
+  }
+
+  // Match check: does the file we got actually run as long as the catalogue said?
+  const expectedMs = parseInt(trackInfo.durationMs, 10) || 0;
+  const actualMs = await probeDurationMs(mp3Path);
+  let match = { ok: null, expectedMs, actualMs, deltaMs: 0 };
+  if (expectedMs && actualMs) {
+    const delta = Math.abs(expectedMs - actualMs);
+    match = { ok: delta <= 8000, expectedMs, actualMs, deltaMs: delta };
+  }
+
+  return { mp3Path, usedSpotdl: usedSource === 'spotdl', source: usedSource, match };
 }
 
 // ─────────────────────────────────────────────
@@ -1456,6 +1443,8 @@ async function searchItunes(query, limit) {
       // 100x100bb → 600x600bb gives crisp album art
       coverArt: (r.artworkUrl100 || '').replace(/\/100x100bb\./, '/600x600bb.'),
       externalUrl: r.trackViewUrl || '',
+      previewUrl: r.previewUrl || '',
+      previewSeconds: r.previewUrl ? 30 : 0,
       source: 'itunes',
     }));
 }
@@ -1480,6 +1469,8 @@ async function searchDeezer(query, limit) {
     durationMs: (r.duration || 0) * 1000,
     coverArt: r.album?.cover_xl || r.album?.cover_big || r.album?.cover_medium || '',
     externalUrl: r.link || '',
+    previewUrl: r.preview || '',
+    previewSeconds: r.preview ? 30 : 0,
     source: 'deezer',
   }));
 }
@@ -1545,6 +1536,8 @@ async function searchYouTube(query, limit) {
         externalUrl: `https://www.youtube.com/watch?v=${e.id}`,
         // Used by the downloader to grab this exact video instead of re-searching
         youtubeUrl: `https://www.youtube.com/watch?v=${e.id}`,
+        previewUrl: '',
+        previewSeconds: 0,
         source: 'youtube',
       };
     });
@@ -1566,6 +1559,8 @@ function normalizeSpotifyTrack(track) {
     coverArt,
     spotifyUrl: track.external_urls?.spotify || `https://open.spotify.com/track/${track.id}`,
     externalUrl: track.external_urls?.spotify || '',
+    previewUrl: track.preview_url || '',
+    previewSeconds: track.preview_url ? 30 : 0,
     source: 'spotify',
   };
 }
@@ -1609,19 +1604,47 @@ async function searchWithProvider(name, query, limit, clientId, clientSecret) {
   }
 }
 
-function dedupeSearchResults(list) {
-  const seen = new Set();
-  const out = [];
-  for (const t of list) {
-    const key = `${(t.title || '').toLowerCase().trim()}|${(t.artist || '').toLowerCase().trim()}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(t);
-  }
-  return out;
+// Normalised key so the same song from iTunes, Deezer and Spotify collapses to one row.
+function matchKey(t) {
+  const clean = (v) => (v || '').toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, ' ')
+    .replace(/\s[-–—]\s.*$/, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  const title = clean(t.title);
+  const artist = clean((t.artist || '').split(/,|&|feat\.?|\//i)[0]);
+  return title ? `${title}|${artist}` : '';
 }
 
-// GET /api/search?q=...&limit=...&source=auto|itunes|deezer|youtube|spotify
+// Merge the same song from several providers into one record that lists every
+// source that has it, filling the gaps each source leaves.
+function mergeSearchResults(list) {
+  const map = new Map();
+  const FILL = ['album', 'year', 'coverArt', 'previewUrl', 'durationMs', 'youtubeUrl', 'spotifyUrl', 'externalUrl'];
+
+  for (const t of list) {
+    const key = matchKey(t) || t.id;
+    const existing = map.get(key);
+    if (!existing) {
+      map.set(key, { ...t, sources: [t.source] });
+      continue;
+    }
+    if (!existing.sources.includes(t.source)) existing.sources.push(t.source);
+    for (const field of FILL) {
+      if (!existing[field] && t[field]) existing[field] = t[field];
+    }
+  }
+
+  // richest matches first, then ones we can already preview
+  return [...map.values()].sort((a, b) => {
+    const score = (t) => (t.sources.length * 2) + (t.previewUrl ? 1 : 0) + (t.durationMs ? 1 : 0) + (t.coverArt ? 1 : 0);
+    return score(b) - score(a);
+  });
+}
+
+// GET /api/search?q=...&limit=...
+// Queries every working source at once (iTunes, Deezer, optional Spotify) and
+// merges the answers, so a failing source never blocks the search.
 app.get('/api/search', async (req, res) => {
   const query = (req.query.q || '').trim();
   if (!query) return res.status(400).json({ error: 'Please provide a search query.' });
@@ -1630,47 +1653,202 @@ app.get('/api/search', async (req, res) => {
   if (!Number.isFinite(limit) || limit < 1) limit = 15;
   if (limit > 50) limit = 50;
 
-  const requested = (req.query.source || SEARCH_PROVIDER || 'auto').toLowerCase();
   const clientId = req.headers['x-spotify-client-id'] || '';
   const clientSecret = req.headers['x-spotify-client-secret'] || '';
 
+  const requested = (req.query.source || SEARCH_PROVIDER || 'auto').toLowerCase();
+  const available = availableSearchSources().map(src => src.id);
+  const names = requested !== 'auto' && available.includes(requested)
+    ? [requested]
+    : ['itunes', 'deezer', 'spotify'].filter(n => available.includes(n));
+
+  const settled = await Promise.allSettled(
+    names.map(name => searchWithProvider(name, query, limit, clientId, clientSecret))
+  );
+
+  const lists = [];
+  const warnings = [];
+  settled.forEach((r, i) => {
+    if (r.status === 'fulfilled') lists.push(r.value);
+    else warnings.push(`${names[i]}: ${r.reason?.message || 'failed'}`);
+  });
+
+  let merged = mergeSearchResults(lists.flat());
+
+  // YouTube is the safety net: only when the catalogues came back empty
+  if (!merged.length && findExecutable('yt-dlp')) {
+    try {
+      merged = mergeSearchResults(await searchYouTube(query, limit));
+    } catch (err) {
+      warnings.push(`youtube: ${err.message}`);
+    }
+  }
+
+  if (!merged.length) {
+    return res.status(502).json({ error: `No source returned results. ${warnings.join(' | ')}` });
+  }
+
+  const usedSources = [...new Set(merged.flatMap(t => t.sources))];
+  return res.json({
+    query,
+    source: requested,
+    sources: usedSources,
+    total: merged.length,
+    tracks: merged.slice(0, limit),
+    warnings,
+  });
+});
+
+// ─────────────────────────────────────────────
+// GET /api/stream?youtubeUrl=…|title=…&artist=…
+// Full-song preview: pipes the audio straight out of yt-dlp so the browser can
+// play the whole track before anything is downloaded to disk.
+// ─────────────────────────────────────────────
+app.get('/api/stream', (req, res) => {
+  const { title, artist, youtubeUrl } = req.query;
+  const target = youtubeUrl || (title ? `ytsearch1:${title} ${artist || ''} audio` : '');
+  if (!target) return res.status(400).json({ error: 'Provide a youtubeUrl or a title.' });
+
+  const bin = findExecutable('yt-dlp');
+  if (!bin) return res.status(501).json({ error: 'yt-dlp is not installed on the server.' });
+
+  const proc = spawn(bin, [
+    '-f', '140/bestaudio[ext=m4a]/bestaudio/best',
+    '--no-playlist',
+    '--no-warnings',
+    '-q',
+    '-o', '-',
+    target,
+  ]);
+
+  let started = false;
+  const kill = () => { try { proc.kill('SIGKILL'); } catch (_) {} };
+  res.on('close', kill);
+
+  proc.stdout.once('data', () => {
+    started = true;
+    res.setHeader('Content-Type', 'audio/mp4');
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Accept-Ranges', 'none');
+  });
+
+  proc.stdout.pipe(res);
+
+  proc.stderr.on('data', () => {});
+  proc.on('error', err => {
+    if (!res.headersSent) res.status(500).json({ error: err.message });
+    else res.end();
+  });
+  proc.on('close', code => {
+    if (code !== 0 && !started && !res.headersSent) {
+      res.status(502).json({ error: `yt-dlp could not stream that track (exit ${code}).` });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+  });
+});
+
+// ─────────────────────────────────────────────
+// Library files + tag editing
+// ─────────────────────────────────────────────
+function resolveLibraryDir(requested) {
+  const dir = requested || NAVIDROME_DIR || '';
+  if (!dir) return '';
+  return path.resolve(dir);
+}
+
+function isInsideDir(dir, file) {
+  const rel = path.relative(dir, file);
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+}
+
+function readTags(file) {
   try {
-    // Explicit source chosen by the user
-    if (requested !== 'auto') {
-      const tracks = await searchWithProvider(requested, query, limit, clientId, clientSecret);
-      return res.json({ query, source: requested, total: tracks.length, tracks: tracks.slice(0, limit) });
-    }
+    const tags = NodeID3.read(file) || {};
+    return {
+      title: tags.title || '',
+      artist: tags.artist || '',
+      album: tags.album || '',
+      year: tags.year || '',
+    };
+  } catch (_) {
+    return { title: '', artist: '', album: '', year: '' };
+  }
+}
 
-    // Auto — credential-free providers first, merged and de-duplicated
-    const errors = [];
-    let merged = [];
-    for (const name of ['itunes', 'deezer']) {
-      try {
-        const found = await searchWithProvider(name, query, limit, clientId, clientSecret);
-        merged = dedupeSearchResults([...merged, ...found]);
-        if (merged.length >= limit) break;
-      } catch (err) {
-        errors.push(`${name}: ${err.message}`);
-      }
-    }
+// GET /api/library?dir=… — the audio files in the music folder, with their tags
+app.get('/api/library', (req, res) => {
+  const dir = resolveLibraryDir(req.query.dir);
+  if (!dir) return res.status(400).json({ error: 'Set your music folder in Library first.' });
+  if (!fs.existsSync(dir)) return res.status(400).json({ error: `Folder not found: ${dir}` });
 
-    // Last resort: YouTube (slower, but always works when yt-dlp is installed)
-    if (merged.length === 0 && findExecutable('yt-dlp')) {
-      try {
-        merged = dedupeSearchResults(await searchYouTube(query, limit));
-      } catch (err) {
-        errors.push(`youtube: ${err.message}`);
-      }
-    }
+  try {
+    const files = fs.readdirSync(dir)
+      .filter(f => /\.(mp3|m4a|flac|ogg|opus)$/i.test(f))
+      .slice(0, 400);
 
-    if (merged.length === 0) {
-      return res.status(502).json({ error: `No search source returned results. ${errors.join(' | ')}` });
-    }
+    const items = files.map(name => {
+      const full = path.join(dir, name);
+      const stat = fs.statSync(full);
+      return {
+        name,
+        size: stat.size,
+        modifiedAt: stat.mtimeMs,
+        tags: name.toLowerCase().endsWith('.mp3') ? readTags(full) : { title: '', artist: '', album: '', year: '' },
+      };
+    });
 
-    return res.json({ query, source: 'auto', total: merged.length, tracks: merged.slice(0, limit), warnings: errors });
+    return res.json({ dir, count: items.length, files: items });
   } catch (err) {
-    console.error('[Solora] Search error:', err);
-    return res.status(500).json({ error: err.message || 'Search failed.' });
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/library/tags — write corrected tags for one file
+app.post('/api/library/tags', (req, res) => {
+  const { dir: requestedDir, name, title, artist, album, year } = req.body || {};
+  const dir = resolveLibraryDir(requestedDir);
+  if (!dir) return res.status(400).json({ error: 'Music folder is not configured.' });
+  if (!name) return res.status(400).json({ error: 'Which file?' });
+
+  const file = path.resolve(dir, name);
+  if (!isInsideDir(dir, file)) return res.status(400).json({ error: 'That file is outside the music folder.' });
+  if (!fs.existsSync(file)) return res.status(404).json({ error: 'File not found.' });
+  if (!file.toLowerCase().endsWith('.mp3')) {
+    return res.status(400).json({ error: 'Only MP3 tags can be edited here.' });
+  }
+
+  try {
+    const tags = {
+      title: (title || '').trim(),
+      artist: (artist || '').trim(),
+      album: (album || '').trim(),
+    };
+    if (year) tags.year = String(year).trim();
+    NodeID3.update(tags, file);
+    return res.json({ ok: true, name, tags: readTags(file) });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/library/find?title=…&artist=… — best match from the search sources,
+// used to auto-fill the editor.
+app.get('/api/library/find', async (req, res) => {
+  const title = (req.query.title || '').trim();
+  const artist = (req.query.artist || '').trim();
+  const query = [title, artist].filter(Boolean).join(' ').trim();
+  if (!query) return res.status(400).json({ error: 'Add a title or artist to look up.' });
+
+  try {
+    const lists = [];
+    for (const name of ['itunes', 'deezer']) {
+      try { lists.push(await searchWithProvider(name, query, 5, '', '')); } catch (_) {}
+    }
+    const merged = mergeSearchResults(lists.flat()).slice(0, 5);
+    return res.json({ query, matches: merged });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
   }
 });
 

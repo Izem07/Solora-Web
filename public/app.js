@@ -825,6 +825,9 @@ function renderSearchResults(data, base) {
     card.id = `card-${track.id}`;
 
     card.innerHTML = `
+      <div class="track-checkbox-wrap">
+        <input type="checkbox" class="custom-checkbox track-select-box" data-id="${escapeHtml(track.id)}">
+      </div>
       <div class="track-main">
         ${track.coverArt ? `<img src="${escapeHtml(track.coverArt)}" class="track-thumb" alt="Art">` : '<div class="track-thumb-placeholder"></div>'}
         <div class="track-details">
@@ -841,33 +844,18 @@ function renderSearchResults(data, base) {
       </div>
     `;
 
-    const addBtn = null; // rows are selection-driven now
-    addBtn.addEventListener('click', e => {
-      e.stopPropagation();
-      if (currentTracks.some(t => t.id === track.id)) {
-        showToast('⚠️ Already in the list.');
-        return;
-      }
-      currentTracks.push(track);
-      addBtn.classList.add('added');
-      addBtn.textContent = '✓ Added';
-      addBtn.title = 'Already in the current list';
-      selectionToolbar.classList.remove('hidden');
-      updateSelectionUI();
-      logActivity(`[Search] Added: ${track.title} — ${track.artist}`);
-      showToast(`✓ Added: ${track.title}`);
-    });
+    const box = card.querySelector('.track-select-box');
+    box.addEventListener('change', e => toggleTrackSelection(track.id, e.target.checked));
 
-    const playBtn = card.querySelector('.btn-play-action');
-    playBtn.addEventListener('click', e => {
+    card.querySelector('.btn-play-action').addEventListener('click', e => {
       e.stopPropagation();
       playPreview(track);
     });
+
     card.addEventListener('click', e => {
       if (e.target.closest('button, input, a')) return;
       toggleTrackSelection(track.id, !selectedTrackIds.has(track.id));
-      const box = card.querySelector('.track-select-box');
-      if (box) box.checked = selectedTrackIds.has(track.id);
+      box.checked = selectedTrackIds.has(track.id);
     });
 
     trackList.appendChild(card);
